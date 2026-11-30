@@ -41,7 +41,7 @@ struct FormattedMessageText: View {
 
     private func text(_ s: AttributedString) -> some View {
         Group {
-            if selectable || hovered {
+            if selectable || hovered || DebugFlags.selectableText {
                 styled(Text(s)).textSelection(.enabled)
             } else {
                 styled(Text(s))
@@ -156,4 +156,14 @@ struct FormattedMessageText: View {
         }
         return s
     }
+}
+
+/// Development switches.
+enum DebugFlags {
+    #if DEBUG
+    /// CORVUS_DEBUG_SELECTABLE: message texts are selectable without hovering (UI checks).
+    static let selectableText = ProcessInfo.processInfo.environment["CORVUS_DEBUG_SELECTABLE"] != nil
+    #else
+    static let selectableText = false
+    #endif
 }

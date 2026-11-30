@@ -29,6 +29,7 @@ final class ScrollBench: NSObject {
     func arm(_ model: AppModel) {
         self.model = model
         if let n = ProcessInfo.processInfo.environment["CORVUS_OPEN_BENCH"].flatMap(Int.init) { openBench(n); return }
+        if let n = ProcessInfo.processInfo.environment["CORVUS_INFO_BENCH"].flatMap(Int.init) { infoBench(n); return }
         guard Self.enabled else { return }
         poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tryStart() }
@@ -161,6 +162,51 @@ final class ScrollBench: NSObject {
             Perf.mark(String(format: "open bench: %d opens, p50 %.1f ms, p90 %.1f ms, max %.1f ms; all: %@", d.count,
                              d[d.count / 2], d[min(d.count - 1, d.count * 9 / 10)], d.last!,
                              times.map { String(format: "%.0f", $0) }.joined(separator: " ")))
+        }
+    }
+
+    /// CORVUS_INFO_BENCH=n: in the largest chat, shows and hides the info panel n times each and logs the
+    /// frame times of the 700 ms after each toggle (the panel's animation and the list's new layout).
+    private func infoBench(_ n: Int) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            // never a chat with unread messages (opening it would send read receipts)
+            guard let model, let c = model.chats.convs.values.filter({ $0.unread == 0 })
+                .max(by: { $0.msgs.count < $1.msgs.count }) else { return }
+            model.infoPanelShown = false
+            model.openConversation(c.key)
+            try? await Task.sleep(for: .seconds(3))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let view = window.contentView else { return }
+            var worst: [Double] = [], all: [Double] = []
+            let layouts = MessageCellView.layouts
+            MessageCellView.stats = [[Double]](repeating: [0, 0], count: 4)
+            Perf.mark("info bench: begin")
+            for _ in 0..<(n * 2) {
+                let recorder = FrameRecorder()
+                let l = view.displayLink(target: recorder, selector: #selector(FrameRecorder.tick(_:)))
+                l.add(to: .main, forMode: .common)
+                model.toggleInfoPanel()
+                try? await Task.sleep(for: .milliseconds(700))
+                l.invalidate()
+                worst.append(recorder.deltas.max() ?? 0)
+                all += recorder.deltas
+            }
+            let d = all.sorted()
+            guard !d.isEmpty else { return }
+            Perf.mark(String(format: "info bench: %d toggles, frames p50 %.1f ms, p95 %.1f ms, max %.1f ms; worst per toggle: %@; %d row layouts",
+                             n * 2, d[d.count / 2], d[min(d.count - 1, d.count * 95 / 100)], d.last!,
+                             worst.map { String(format: "%.0f", $0) }.joined(separator: " "), MessageCellView.layouts - layouts)
+                + "; (count, ms) new/entered/resized/other: " + MessageCellView.stats.map { "\(Int($0[0])) \(Int($0[1]))" }.joined(separator: " / "))
+        }
+    }
+
+    private final class FrameRecorder: NSObject {
+        var last: CFTimeInterval = 0
+        var deltas: [Double] = []
+        @objc func tick(_ l: CADisplayLink) {
+            if last > 0 { deltas.append((l.timestamp - last) * 1000) }
+            last = l.timestamp
         }
     }
 

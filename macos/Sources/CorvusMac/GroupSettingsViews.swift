@@ -337,13 +337,67 @@ struct SenderNameLabel: View {
         let name = model.senderName(message)
         let label = labels[message.authorKey] ?? labels[model.chats.resolveKey(message.authorKey)]
         HStack(spacing: 5) {
-            Text(name)
-                .font(TypeScale.caption.weight(.semibold))
-                .foregroundStyle(Theme.senderColor(message.authorKey))
+            PersonCardButton(authorKey: message.authorKey) {
+                Text(name)
+                    .font(TypeScale.caption.weight(.semibold))
+                    .foregroundStyle(Theme.senderColor(message.authorKey))
+            }
             if let label {
                 Text(label).font(TypeScale.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
+    }
+}
+
+/// A group member's name or picture next to their messages: a click shows who they are, with buttons to
+/// message them and to check their safety number.
+struct PersonCardButton<Label: View>: View {
+    @Environment(AppModel.self) private var model
+    let authorKey: String
+    @ViewBuilder let label: () -> Label
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown = true } label: { label().contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .popover(isPresented: $shown, arrowEdge: .trailing) {
+                PersonCard(key: model.chats.resolveKey(authorKey)) { shown = false }
+            }
+    }
+}
+
+private struct PersonCard: View {
+    @Environment(AppModel.self) private var model
+    let key: String
+    let close: () -> Void
+
+    var body: some View {
+        let name = model.displayName(key)
+        let detail = People.detail(title: name, address: key)
+        let isMe = model.isSelf(key)
+        VStack(spacing: 8) {
+            AvatarView(image: model.avatars[key] ?? Media.placeholderAvatar(key: key, title: name), size: 64)
+            Text(name).font(TypeScale.headline).multilineTextAlignment(.center).textSelection(.enabled)
+            if !detail.isEmpty {
+                Text(detail).font(TypeScale.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if !isMe {
+                HStack(spacing: 8) {
+                    Button {
+                        close()
+                        model.startConversation(key)
+                    } label: { Label("Message", systemImage: "bubble.left") }
+                    Button {
+                        close()
+                        model.safetyNumberKey = key
+                    } label: { Label("Safety number", systemImage: "checkmark.shield") }
+                    .disabled(!model.connected)
+                }
+                .padding(.top, 4)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 220)
     }
 }
 

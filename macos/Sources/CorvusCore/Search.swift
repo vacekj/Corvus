@@ -53,7 +53,7 @@ public struct MessageSearchHit: Equatable, Identifiable {
 
 /// Messages of all chats whose text contains `query` (ignoring case and diacritics), newest first.
 /// Pure, so the chat list runs it on a copy of the chats off the main thread.
-public func searchMessages(_ convs: [String: Conversation], query: String, limit: Int = 50) -> [MessageSearchHit] {
+public func searchMessages(_ convs: [String: Conversation], query: String, limit: Int = 500) -> [MessageSearchHit] {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard q.count >= 2 else { return [] }
     var hits: [MessageSearchHit] = []

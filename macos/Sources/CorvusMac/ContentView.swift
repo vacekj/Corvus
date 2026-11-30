@@ -56,11 +56,6 @@ struct ContentView: View {
                     .help("Search this conversation (⌘F)")
                     .disabled(model.current == nil)
                 }
-                ToolbarItem(placement: .automatic) {
-                    Button { model.toggleInfoPanel() } label: { Label("Info", systemImage: "info.circle") }
-                        .help("Conversation info (⌘I)")
-                        .disabled(model.current == nil)
-                }
             }
             // The header's background is drawn here, exactly as wide as the chat: the window toolbar's own
             // background starts a little to the left of it, over the edge of the sidebar.

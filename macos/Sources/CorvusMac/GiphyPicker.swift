@@ -94,7 +94,7 @@ struct GiphyPicker: View {
         var c = URLComponents(string: "https://api.giphy.com")!
         c.path = q.isEmpty ? "/v1/gifs/trending" : "/v1/gifs/search"
         c.queryItems = [URLQueryItem(name: "api_key", value: apiKey)] + (q.isEmpty ? [] : [URLQueryItem(name: "q", value: q)])
-            + [URLQueryItem(name: "limit", value: "18"), URLQueryItem(name: "bundle", value: "messaging_non_clips"),
+            + [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "bundle", value: "messaging_non_clips"),
                URLQueryItem(name: "lang", value: "en")]
         let root: [String: Any]
         do {

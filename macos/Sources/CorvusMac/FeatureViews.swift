@@ -455,7 +455,7 @@ struct MediaGalleryView<Accessory: View>: View {
                 case 0:
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 180), spacing: 6)], spacing: 6) {
                         ForEach(media) { it in
-                            Button { model.openAttachment(it.message, it.index) } label: { GalleryTile(message: it.message, index: it.index) }
+                            Button { model.openFromGallery(it.message, it.index) } label: { GalleryTile(message: it.message, index: it.index) }
                                 .buttonStyle(.plain)
                                 .help(it.message.time.formatted())
                         }

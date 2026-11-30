@@ -452,6 +452,27 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         return out
     }
 
+    /// The table got another width: every height is measured again, the visible rows at once (before the
+    /// table is told, so that it never lays out rows at their old heights), the others as estimates until
+    /// the idle measuring gets to them.
+    func widthChanged() {
+        guard let table, let scrollView else { return }
+        let anchor = Anchor(self)
+        measuredWidth = width
+        heights = Array(repeating: nil, count: msgs.count)
+        estimates = Array(repeating: nil, count: msgs.count)
+        if typing { measureTypingRow() }
+        let visible = scrollView.contentView.bounds
+        let shown = table.rows(in: visible.insetBy(dx: 0, dy: -60))
+        measure(shown.location..<min(msgs.count, shown.location + shown.length))
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        NSAnimationContext.endGrouping()
+        anchor.restore()
+        measureAroundVisible()
+    }
+
     /// The visible rows are measured, and as many as a few milliseconds allow within a screen above and below
     /// (nearest first), before they are seen; the scroll position is kept where the user put it.
     func measureAroundVisible() {
@@ -544,12 +565,32 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     func attach(table: NSTableView, scrollView: NSScrollView) {
         self.table = table
         self.scrollView = scrollView
+        contextMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] e in
+            nonisolated(unsafe) let event = e // delivered on the main thread
+            return MainActor.assumeIsolated { self?.contextClick(event) == true } ? nil : e
+        }
         let clip = scrollView.contentView
         clip.postsBoundsChangedNotifications = true
         boundsObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip,
                                                                 queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.scrolled() }
         }
+    }
+
+    private var contextMonitor: Any?
+
+    /// A right click (or control-click) on a message of the list on screen opens its menu with the
+    /// reaction bar; on text the user selected, the text's own menu.
+    private func contextClick(_ e: NSEvent) -> Bool {
+        guard e.type == .rightMouseDown || e.modifierFlags.contains(.control), let model, let table, let scrollView,
+              let window = table.window, e.window === window, key == model.current,
+              let hit = window.contentView?.superview?.hitTest(e.locationInWindow), hit.isDescendant(of: table),
+              !MessageContextMenu.isOnSelectedText(e, hit: hit) else { return false }
+        let p = table.convert(e.locationInWindow, from: nil)
+        guard scrollView.contentView.convert(scrollView.contentView.bounds, to: table).contains(p) else { return false }
+        let row = table.row(at: p)
+        guard row >= 0, row < msgs.count, !msgs[row].isNotice else { return false }
+        return MessageContextMenu.handle(e, table: table, message: msgs[row], model: model)
     }
 
     /// Whether the end of the list was in view at the last scroll, and the visible height then.
@@ -824,9 +865,9 @@ struct MessageTable: NSViewRepresentable {
         controller.model = model
         controller.attach(table: table, scrollView: scroll)
         let container = MessageTableContainer()
+        container.controller = controller
         controller.staging = container.staging
         scroll.frame = container.bounds
-        scroll.autoresizingMask = [.width, .height]
         container.addSubview(scroll)
         apply()
         return container
@@ -843,7 +884,12 @@ struct MessageTable: NSViewRepresentable {
     }
 }
 
-/// Holds the scroll view, sized by autoresizing: what changes inside (the table's height) is not reported
+extension Notification.Name {
+    /// Another chat was opened (`AppModel.current`).
+    static let currentChatChanged = Notification.Name("corvus.currentChatChanged")
+}
+
+/// Holds the scroll view, sized here: what changes inside (the table's height) is not reported
 /// to SwiftUI's layout.
 final class MessageTableContainer: NSView {
     /// Where the table's row views wait off screen. It is inside the SwiftUI view the table is in (rows
@@ -857,9 +903,64 @@ final class MessageTableContainer: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         addSubview(staging)
+        clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The scroll view takes a new width only once it stops changing: while the info panel slides in or the
+    /// window is resized, every new width had every row on screen laid out again (a few milliseconds each)
+    /// in every frame. Meanwhile the list is cut off at the container's edge, or leaves some room at it.
+    /// The kept lists of other chats (invisible) keep their size until their chat is opened again.
+    private var settleTimer: Timer?
+    weak var controller: MessageTableController?
+    nonisolated(unsafe) private var currentObserver: NSObjectProtocol?
+
+    deinit { if let o = currentObserver { NotificationCenter.default.removeObserver(o) } }
+
+    private var isCurrent: Bool { controller.map { $0.key == $0.model?.current } ?? true }
+    private var scroll: NSView? { subviews.first { $0 is NSScrollView } }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        guard let scroll else { return }
+        if scroll.frame.width < 1 || bounds.width < 1 {
+            scroll.frame = bounds
+            return
+        }
+        guard isCurrent else { observeCurrent(); return }
+        if scroll.frame.height != bounds.height { scroll.frame.size.height = bounds.height }
+        if scroll.frame.width != bounds.width {
+            settleTimer?.invalidate()
+            settleTimer = Timer.scheduledTimer(withTimeInterval: inLiveResize ? 0.25 : 0.08, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.applySize() }
+            }
+        }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        applySize()
+    }
+
+    private func applySize() {
+        settleTimer?.invalidate()
+        settleTimer = nil
+        guard let scroll, scroll.frame.size != bounds.size, bounds.width >= 1 else { return }
+        scroll.frame = bounds
+    }
+
+    /// A kept list catches up with its size when its chat is opened.
+    private func observeCurrent() {
+        guard currentObserver == nil else { return }
+        currentObserver = NotificationCenter.default.addObserver(forName: .currentChatChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isCurrent else { return }
+                if let o = self.currentObserver { NotificationCenter.default.removeObserver(o) }
+                self.currentObserver = nil
+                self.applySize()
+            }
+        }
+    }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override func invalidateIntrinsicContentSize() {}
@@ -878,11 +979,7 @@ final class MessageTableView: NSTableView {
             lastWidth = bounds.width
             if !first {
                 // Another width: heights are measured again, the end or the first visible row stays in place.
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<numberOfRows))
-                    controller?.measureAroundVisible()
-                }
+                DispatchQueue.main.async { [weak self] in self?.controller?.widthChanged() }
             }
         }
         if controller?.needsInitialScroll == true {

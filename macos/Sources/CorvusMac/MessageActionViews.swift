@@ -48,23 +48,6 @@ struct ReactionPicker: View {
     }
 }
 
-/// "React" submenu of the message menu.
-struct ReactionMenuItems: View {
-    @Environment(AppModel.self) private var model
-    let message: Message
-
-    var body: some View {
-        let mine = message.reactions[model.account]
-        ForEach(EmojiCatalog.quickReactions, id: \.self) { e in
-            Button(mine == e ? "\(e)  (remove)" : e) { model.sendReaction(message.id, e) }
-        }
-        if let mine, !EmojiCatalog.quickReactions.contains(mine) {
-            Divider()
-            Button("\(mine)  (remove)") { model.sendReaction(message.id, mine) }
-        }
-    }
-}
-
 // MARK: - Failed sends
 
 /// "Failed to send" with a red exclamation mark in the time row; a click offers Retry and Delete.

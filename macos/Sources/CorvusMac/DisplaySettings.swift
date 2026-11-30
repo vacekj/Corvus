@@ -232,14 +232,28 @@ struct ChatWallpaperRow: View {
     @Environment(AppModel.self) private var model
     let conversation: Conversation
 
+    @State private var expanded = false
+
     var body: some View {
         let c = conversation
-        DisclosureGroup {
-            WallpaperPicker(selection: Binding(get: { c.wallpaper }, set: { model.setChatWallpaper(c.key, $0) }),
-                            defaultTitle: "Default (Settings → Appearance)")
-                .padding(.top, 6)
-        } label: {
-            Label("Chat wallpaper", systemImage: "photo.artframe")
+        VStack(alignment: .leading, spacing: 6) {
+            // The whole row toggles the swatches (a disclosure group's label does not take clicks).
+            Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                HStack {
+                    Label("Chat wallpaper", systemImage: "photo.artframe")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                WallpaperPicker(selection: Binding(get: { c.wallpaper }, set: { model.setChatWallpaper(c.key, $0) }),
+                                defaultTitle: "Default (Settings → Appearance)")
+            }
         }
     }
 }

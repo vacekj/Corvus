@@ -450,7 +450,7 @@ struct MessageRow: View {
                 // One avatar per run of messages, next to its last bubble.
                 Group {
                     if let avatar {
-                        AvatarView(image: avatar, size: 28)
+                        PersonCardButton(authorKey: m.authorKey) { AvatarView(image: avatar, size: 28) }
                     } else {
                         Color.clear
                     }
@@ -953,7 +953,9 @@ private struct ReactorsList: View {
     }
 }
 
-private struct MessageMenu: View {
+/// The menu of a message: its context menu (under the reaction bar, see `MessageContextMenu`) and the
+/// "…" button next to it.
+struct MessageMenu: View {
     @Environment(AppModel.self) private var model
     let message: Message
 
@@ -975,7 +977,6 @@ private struct MessageMenu: View {
             if m.isPoll && m.outgoing && !m.poll.ended {
                 Button { model.endPoll(m.id) } label: { Label("End poll", systemImage: "stop.circle") }
             }
-            Menu { ReactionMenuItems(message: m) } label: { Label("React", systemImage: "face.smiling") }
             PinMenuItems(message: m)
             Divider()
         }

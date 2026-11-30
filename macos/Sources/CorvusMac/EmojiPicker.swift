@@ -9,8 +9,15 @@ enum EmojiCatalog {
         let tones: [String]
     }
 
-    /// The reactions offered under a message, in the default skin tone.
-    static var quickReactions: [String] { ["👍", "❤️", "😂", "😮", "😢", "🙏"].map { toned($0) } }
+    /// Signal's default reactions.
+    static let defaultReactions = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+
+    /// The reactions offered first for a message: Signal's six in the default skin tone, then the latest
+    /// other emoji picked (any emoji is a click further, in the full picker).
+    static var quickReactions: [String] {
+        let base = defaultReactions.map { toned($0) }
+        return base + recent.filter { !base.contains($0) }.prefix(3)
+    }
 
     static let categories: [(key: String, icon: String)] = [
         ("Smileys & People", "😀"), ("Animals & Nature", "🐻"), ("Food & Drink", "🍕"), ("Travel & Places", "🚗"),

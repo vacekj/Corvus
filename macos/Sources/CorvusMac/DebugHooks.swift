@@ -136,6 +136,35 @@ enum DebugHooks {
                 write(w, arg)
                 w.orderOut(nil)
             }
+        case "text-views":
+            // text-views <file>: classes (with superclasses) of the text views in the main window
+            var out = Set<String>()
+            func walk(_ v: NSView) {
+                let name = String(describing: type(of: v))
+                if name.localizedCaseInsensitiveContains("text") {
+                    var chain = [name], c: AnyClass? = class_getSuperclass(type(of: v))
+                    while let k = c, chain.count < 6 { chain.append(String(describing: k)); c = class_getSuperclass(k) }
+                    out.insert(chain.joined(separator: " < "))
+                }
+                v.subviews.forEach(walk)
+            }
+            if let v = MainWindowTracker.shared.window?.contentView { walk(v) }
+            try? (out.sorted().joined(separator: "\n") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "reaction-bar":
+            // reaction-bar <png>: the context menu's reaction bar, with 👍 as the own reaction
+            try? MessageContextMenu.barPNG(mine: "👍")?.write(to: URL(fileURLWithPath: arg))
+        case "context-menu":
+            // context-menu <file>: the items of the last message's context menu (titles; a view item as [view])
+            if #available(macOS 15, *), let last {
+                let menu = NSHostingMenu(rootView: MessageMenu(message: last).environment(model))
+                menu.update()
+                let bar = NSMenuItem()
+                bar.view = NSView()
+                menu.insertItem(bar, at: 0)
+                menu.update()
+                let lines = menu.items.map { $0.view != nil ? "[view]" : $0.isSeparatorItem ? "---" : $0.title }
+                try? (lines.joined(separator: "\n") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+            }
         case "quit": NSApp.terminate(nil)
         default: break
         }

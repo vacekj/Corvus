@@ -20,10 +20,16 @@ VERSION=${VERSION:-0.0.0}
 # The commit is compared with the release tags ("build-<sha>") by the app's update check.
 COMMIT=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || true)
 
-# Code signature: ad hoc by default. With an ad-hoc signature every build is a "new" app for the
-# keychain, so macOS asks again for the history key. Set CORVUS_SIGN_IDENTITY to a signing identity
-# (e.g. from `security find-identity -v -p codesigning`) to keep "Always Allow" across rebuilds.
+# Code signature: CORVUS_SIGN_IDENTITY, else the first "Developer ID Application" identity in the
+# keychain, else ad hoc. With an ad-hoc signature every build is a "new" app for the keychain, so macOS
+# asks again for the history key; a stable identity keeps "Always Allow" across rebuilds.
+# CORVUS_SIGN_IDENTITY=- forces an ad-hoc signature.
+if [ -z "${CORVUS_SIGN_IDENTITY:-}" ]; then
+    CORVUS_SIGN_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
+        | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)
+fi
 SIGN_ID=${CORVUS_SIGN_IDENTITY:--}
+echo "Signing with: $SIGN_ID"
 
 BACKEND_MANIFEST="$REPO_DIR/signal-backend/Cargo.toml"
 if [ ! -f "$BACKEND_MANIFEST" ]; then

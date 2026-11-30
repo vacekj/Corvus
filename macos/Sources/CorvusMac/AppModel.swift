@@ -31,6 +31,7 @@ final class AppModel {
     var current: String? {          // selected conversation
         didSet {
             SidebarSelection.shared.select(current)
+            if current != oldValue { NotificationCenter.default.post(name: .currentChatChanged, object: nil) }
             if let current, current != oldValue { UserDefaults.standard.set(current, forKey: Self.lastChatKey) }
             // An open chat without messages is listed while it is open (see `isListed`).
             let empty = current.flatMap { chats.convs[$0] }.map { $0.msgs.isEmpty } == true ? current : nil
@@ -170,6 +171,8 @@ final class AppModel {
     var forwardMessageId: String?              // message to forward (in the current conversation)
     var messageInfoId: String?                 // message whose info sheet is shown (in the current conversation)
     var galleryShown = false
+    /// The gallery stepped aside for the media viewer and comes back when the viewer closes.
+    @ObservationIgnored var galleryAfterViewer = false
     var importProgress: ImportProgress?        // Signal Desktop import sheet
     var pollComposerShown = false
 

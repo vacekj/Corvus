@@ -199,6 +199,26 @@ final class ImageViewerWindow {
 extension AppModel {
     /// Opens the viewer at attachment `i` of `m`, with the pictures and videos of the open chat to page through.
     /// `data`: the attachment was already fetched.
+    /// A photo or video picked in the media gallery (a sheet): the gallery closes for the viewer, which is
+    /// shown in the window behind it, and opens again when the viewer is closed.
+    func openFromGallery(_ m: Message, _ i: Int) {
+        guard i < m.attachments.count else { return }
+        let a = m.attachments[i]
+        let risky = a.isVideo
+            && AttachmentPolicy.classify(filename: a.filename, contentType: a.contentType, isMedia: true) == .risky
+        guard (a.isImage || a.isVideo) && !a.isSticker && !risky else { openAttachment(m, i); return }
+        galleryAfterViewer = galleryShown
+        galleryShown = false
+        openMediaViewer(m, i)
+    }
+
+    /// The media viewer was closed.
+    func mediaViewerClosed() {
+        guard galleryAfterViewer else { return }
+        galleryAfterViewer = false
+        galleryShown = true
+    }
+
     func openMediaViewer(_ m: Message, _ i: Int, data: Data? = nil) {
         guard let key = current, let c = chats.convs[key], i < m.attachments.count else { return }
         let ref = MediaRef(messageId: m.id, index: i)
@@ -324,7 +344,10 @@ struct ImageViewerOverlay: View {
             .ignoresSafeArea()
             .transition(.opacity)
             .onAppear { installKeys() }
-            .onDisappear { removeKeys() }
+            .onDisappear {
+                removeKeys()
+                model.mediaViewerClosed()
+            }
         }
     }
 
