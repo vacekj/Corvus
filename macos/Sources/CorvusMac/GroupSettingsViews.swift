@@ -366,40 +366,202 @@ struct PersonCardButton<Label: View>: View {
     }
 }
 
+/// Who a group member is, like Signal's contact card: picture, name (a click shows "About"), Message and Voice
+/// call, then nickname, block, safety number and adding them to another group.
 private struct PersonCard: View {
     @Environment(AppModel.self) private var model
     let key: String
     let close: () -> Void
+    @State var about = false
 
     var body: some View {
-        let name = model.displayName(key)
-        let detail = People.detail(title: name, address: key)
+        Group {
+            if about { aboutView } else { card }
+        }
+        .frame(width: 280)
+    }
+
+    private var name: String { model.displayName(key) }
+
+    private var card: some View {
         let isMe = model.isSelf(key)
-        VStack(spacing: 8) {
-            AvatarView(image: model.avatars[key] ?? Media.placeholderAvatar(key: key, title: name), size: 64)
-            Text(name).font(TypeScale.headline).multilineTextAlignment(.center).textSelection(.enabled)
-            if !detail.isEmpty {
-                Text(detail).font(TypeScale.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        return VStack(spacing: 0) {
+            AvatarView(image: avatar, size: 80).padding(.top, 20)
+            Button { about = true } label: {
+                HStack(spacing: 5) {
+                    Text(name).font(.inter(20, weight: .semibold)).lineLimit(2).multilineTextAlignment(.center)
+                    Image(systemName: "person.crop.circle").font(.system(size: 15))
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("About \(name)")
+            .padding(.top, 10)
+            .padding(.horizontal, 16)
             if !isMe {
-                HStack(spacing: 8) {
-                    Button {
+                HStack(spacing: 10) {
+                    action("Message", "message") {
                         close()
                         model.startConversation(key)
-                    } label: { Label("Message", systemImage: "bubble.left") }
-                    Button {
+                    }
+                    let unavailable = model.callUnavailableReason(key)
+                    action("Voice", "phone", help: unavailable) {
+                        close()
+                        model.chats.ensure(key)
+                        Task { await model.startCall(key) }
+                    }
+                    .disabled(unavailable != nil)
+                }
+                .padding(.top, 14)
+                Divider().padding(.horizontal, 16).padding(.top, 14)
+                VStack(alignment: .leading, spacing: 0) {
+                    row("Nickname", "pencil") {
+                        close()
+                        model.chats.ensure(key)
+                        model.editNickname(key)
+                    }
+                    let blocked = model.isBlocked(key)
+                    row(blocked ? "Unblock" : "Block", blocked ? "checkmark.circle" : "nosign") {
+                        close()
+                        model.chats.ensure(key)
+                        Task { await model.toggleBlocked(key) }
+                    }
+                    .disabled(!model.connected)
+                    row("View safety number", "checkmark.shield") {
                         close()
                         model.safetyNumberKey = key
-                    } label: { Label("Safety number", systemImage: "checkmark.shield") }
+                    }
                     .disabled(!model.connected)
+                    let targets = groupsToAdd
+                    if !targets.isEmpty {
+                        Menu {
+                            ForEach(targets, id: \.id) { g in
+                                Button(g.name.isEmpty ? "Group" : g.name) { add(to: g) }
+                            }
+                        } label: {
+                            rowLabel("Add to another group", "plus.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .disabled(!model.connected)
+                    }
                 }
-                .padding(.top, 4)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            } else {
+                Spacer().frame(height: 20)
             }
         }
+    }
+
+    private var aboutView: some View {
+        let detail = People.detail(title: name, address: key)
+        let groups = sharedGroups
+        return VStack(spacing: 14) {
+            HStack {
+                Button { about = false } label: { Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)) }
+                    .buttonStyle(.borderless)
+                    .iconHelp("Back")
+                Spacer()
+            }
+            AvatarView(image: avatar, size: 150)
+            VStack(alignment: .leading, spacing: 12) {
+                info("person", Text(name))
+                if model.chats.contactNames[key] != nil {
+                    info("person.crop.circle", Text("\(name.split(separator: " ").first.map(String.init) ?? name) is in your system contacts"))
+                }
+                if !detail.isEmpty { info("phone", Text(detail)) }
+                if !groups.isEmpty { info("person.2", memberOf(groups)) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+        }
         .padding(16)
-        .frame(minWidth: 220)
+    }
+
+    private var avatar: NSImage { model.avatars[key] ?? Media.placeholderAvatar(key: key, title: name) }
+
+    private func action(_ title: String, _ symbol: String, help: String? = nil, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            VStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 16))
+                    .frame(width: 44, height: 36)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.08)))
+                Text(title).font(TypeScale.caption.weight(.medium))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help ?? title)
+    }
+
+    private func rowLabel(_ title: String, _ symbol: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 14)).frame(width: 20)
+            Text(title)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+    }
+
+    private func row(_ title: String, _ symbol: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { rowLabel(title, symbol) }.buttonStyle(.plain)
+    }
+
+    private func info(_ symbol: String, _ text: Text) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 13)).frame(width: 20)
+            text.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func isMember(_ g: GroupInfo) -> Bool {
+        g.members.contains { $0.matches(key) || model.chats.resolveKey($0.id) == key }
+    }
+
+    /// Groups both are in.
+    private var sharedGroups: [GroupInfo] {
+        model.roster.groups.values.filter { $0.isMember && !$0.isTerminated && isMember($0) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private var groupsToAdd: [GroupInfo] {
+        model.roster.groups.values.filter { $0.isMember && !$0.isTerminated && !isMember($0) && $0.canAddMembers(model.account) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func memberOf(_ groups: [GroupInfo]) -> Text {
+        let names = groups.prefix(3).map { $0.name.isEmpty ? "Group" : $0.name }
+        var t = Text("Member of ")
+        for (i, n) in names.enumerated() {
+            if i > 0 { t = t + Text(", ") }
+            t = t + Text(n).bold()
+        }
+        if groups.count > 3 { t = t + Text(" and \(groups.count - 3) more") }
+        return t
+    }
+
+    private func add(to g: GroupInfo) {
+        close()
+        let who = name
+        Task {
+            if let err = await model.updateGroup(g.id, GroupParams.addMembers([key])) {
+                model.showFlash("Could not add \(who): \(err)", seconds: 8)
+            } else {
+                model.showFlash("Added \(who) to \(g.name.isEmpty ? "the group" : g.name)")
+            }
+        }
     }
 }
+
+#if DEBUG
+/// The person card outside a popover (UI checks).
+func debugPersonCard(key: String, about: Bool) -> some View { PersonCard(key: key, close: {}, about: about) }
+#endif
 
 // MARK: - Join by link
 

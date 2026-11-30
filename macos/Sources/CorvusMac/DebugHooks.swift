@@ -150,6 +150,19 @@ enum DebugHooks {
             }
             if let v = MainWindowTracker.shared.window?.contentView { walk(v) }
             try? (out.sorted().joined(separator: "\n") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "person-card":
+            // person-card <key> <png> [about]: the person card of a group member
+            let a = arg.split(separator: " ").map(String.init)
+            guard a.count >= 2 else { break }
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+            w.alphaValue = 0
+            w.contentView = NSHostingView(rootView: debugPersonCard(key: a[0], about: a.count > 2).environment(model)
+                .font(TypeScale.body).fixedSize().background(Color(nsColor: .windowBackgroundColor)))
+            w.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                write(w, a[1])
+                w.orderOut(nil)
+            }
         case "reaction-bar":
             // reaction-bar <png>: the context menu's reaction bar, with 👍 as the own reaction
             try? MessageContextMenu.barPNG(mine: "👍")?.write(to: URL(fileURLWithPath: arg))
