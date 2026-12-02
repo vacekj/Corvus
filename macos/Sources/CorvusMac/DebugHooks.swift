@@ -163,6 +163,29 @@ enum DebugHooks {
                 write(w, a[1])
                 w.orderOut(nil)
             }
+        case "sticker-picker":
+            // sticker-picker <png> [query]: the composer's sticker picker
+            let a = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            guard !a.isEmpty else { break }
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
+            w.alphaValue = 0
+            w.contentView = NSHostingView(rootView: StickerPicker(done: {}, initialQuery: a.count > 1 ? a[1] : "")
+                .environment(model).font(TypeScale.body).background(Color(nsColor: .windowBackgroundColor)))
+            w.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                write(w, a[0])
+                w.orderOut(nil)
+            }
+        case "telegram-import":
+            // telegram-import <set name> <file with a bot token>: logs the outcome
+            let a = arg.split(separator: " ").map(String.init)
+            guard a.count == 2, let token = try? String(contentsOfFile: a[1], encoding: .utf8) else { break }
+            Task {
+                let e = await model.importTelegramStickers(name: a[0], token: token.trimmingCharacters(in: .whitespacesAndNewlines)) { p in
+                    if p.done == p.total || p.done == 0 { FileHandle.standardError.write(Data("debug: import \(p.phase) \(p.done)/\(p.total)\n".utf8)) }
+                }
+                FileHandle.standardError.write(Data("debug: telegram-import result: \(e ?? "ok")\n".utf8))
+            }
         case "reaction-bar":
             // reaction-bar <png>: the context menu's reaction bar, with 👍 as the own reaction
             try? MessageContextMenu.barPNG(mine: "👍")?.write(to: URL(fileURLWithPath: arg))

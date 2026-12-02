@@ -16,6 +16,7 @@ Environment:
   MOCK_INJECT  file: JSON lines appended here are emitted as `receive` envelopes ({"_syncState": bool}: syncState)
   MOCK_IDENTITY_FILE  file: JSON list replacing the identities of listIdentities (key changes)
   MOCK_EXTRA_GROUPS   set: also lists a group where we are no admin (permissions only for admins)
+  MOCK_EXTRA_STICKER_PACKS  set: also lists two more sticker packs (Hearts, Office Cats)
 
 Group / request methods (JSON-RPC camelCase params as in signal-cli(1) of 0.14): listGroups (detailed: members with
 isAdmin, pendingMembers, requestingMembers, banned, groupInviteLink, isBlocked), updateGroup (create without groupId;
@@ -610,8 +611,15 @@ for line in sys.stdin:
         res = [{"packId": STICKER_PACK_ID, "title": "Corvus Animation", "author": "Corvus Test", "installed": True,
                 "stickers": [{"id": 0, "emoji": "\U0001F642"}, {"id": 1, "emoji": "\u2B50"},
                              {"id": 2, "emoji": "\U0001F422"}]}]
+        # MOCK_EXTRA_STICKER_PACKS: two more packs (the picker's list across packs and its search)
+        if os.environ.get("MOCK_EXTRA_STICKER_PACKS"):
+            res += [{"packId": "corvushearts", "title": "Hearts", "author": "Corvus Test", "installed": True,
+                     "stickers": [{"id": i + 2, "emoji": e} for i, e in enumerate(["\u2764\ufe0f", "\U0001F60D", "\U0001F618", "\U0001F44D"])]},
+                    {"packId": "corvuscats", "title": "Office Cats", "author": "Corvus Test", "installed": True,
+                     "stickers": [{"id": i + 2, "emoji": e} for i, e in enumerate(["\U0001F431", "\U0001F63A", "\U0001F63F",
+                                  "\U0001F408", "\U0001F431", "\U0001F63A", "\U0001F63F", "\U0001F408"])]}]
     elif m == "getSticker":
-        if p.get("packId") != STICKER_PACK_ID:
+        if p.get("packId") not in (STICKER_PACK_ID, "corvushearts", "corvuscats"):
             emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -1, "message": "Could not find sticker pack"}})
             continue
         if p.get("stickerId") == 0:
@@ -629,6 +637,22 @@ for line in sys.stdin:
     elif m == "startCall":
         res = {"callId": 4242, "state": "RINGING_OUTGOING", "inputDeviceName": "signal_input",
                "outputDeviceName": "signal_output", "codec": "opus", "sampleRate": 48000, "channels": 1, "ptimeMs": 20}
+    elif m == "uploadStickerPack":
+        # logs the manifest (title, sticker count, animated count) and answers with a made-up pack link
+        try:
+            path = p.get("path", "")
+            man = json.load(open(path))
+            folder = os.path.dirname(path)
+            animated = 0
+            for st in man.get("stickers", []):
+                with open(os.path.join(folder, st["file"]), "rb") as f:
+                    if b"acTL" in f.read():
+                        animated += 1
+            sys.stderr.write("mock: uploadStickerPack title=%s stickers=%d animated=%d\n"
+                             % (man.get("title"), len(man.get("stickers", [])), animated))
+        except Exception as e:
+            sys.stderr.write("mock: uploadStickerPack failed to read %s\n" % e)
+        res = {"url": "https://signal.art/addstickers/#pack_id=" + "ab" * 16 + "&pack_key=" + "cd" * 32}
     elif m in ("acceptCall", "hangupCall", "rejectCall", "addStickerPack"):
         res = {}
     else:

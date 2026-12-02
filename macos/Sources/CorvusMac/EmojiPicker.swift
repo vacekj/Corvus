@@ -40,6 +40,13 @@ enum EmojiCatalog {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: String] ?? [:]
     }()
 
+    /// Unicode CLDR keywords per emoji (resources/emoji-keywords.json, keyed without skin tones and variation
+    /// selectors): "❤" → "emotion | heart | love | red | red heart".
+    static let keywords: [String: String] = {
+        guard let url = AppResources.url("emoji-keywords", "json"), let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: String] ?? [:]
+    }()
+
     private static let recentKey = "emoji.recent"
 
     static var recent: [String] { UserDefaults.standard.stringArray(forKey: recentKey) ?? [] }
@@ -191,8 +198,11 @@ struct EmojiPicker: View {
             return EmojiCatalog.catalog[category] ?? []
         }
         var out: [EmojiCatalog.Entry] = []
+        let words = StickerSearch.words(q)
         for c in EmojiCatalog.categories {
-            for e in EmojiCatalog.catalog[c.key] ?? [] where (EmojiCatalog.names[e.emoji] ?? "").lowercased().contains(q) {
+            for e in EmojiCatalog.catalog[c.key] ?? []
+            where (EmojiCatalog.names[e.emoji] ?? "").lowercased().contains(q)
+                || StickerSearch.matches(emoji: e.emoji, words: words, keywords: EmojiCatalog.keywords) {
                 out.append(e)
             }
         }

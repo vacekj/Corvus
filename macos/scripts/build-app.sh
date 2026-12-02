@@ -72,7 +72,7 @@ cp "$BIN/corvus-agent" "$APP/Contents/MacOS/"
 cp "$TUNNEL_BIN" "$APP/Contents/MacOS/signal-call-tunnel"
 # SwiftPM resource bundle (sound) and the emoji data shared with the Qt app.
 cp -R "$BIN/CorvusMac_CorvusMac.bundle" "$APP/Contents/Resources/"
-cp "$REPO_DIR/resources/emoji-catalog.json" "$REPO_DIR/resources/emoji-names.json" "$APP/Contents/Resources/"
+cp "$REPO_DIR/resources/emoji-catalog.json" "$REPO_DIR/resources/emoji-names.json" "$REPO_DIR/resources/emoji-keywords.json" "$APP/Contents/Resources/"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@COMMIT@/$COMMIT/g" "$MACOS_DIR/Support/Info.plist" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 

@@ -116,3 +116,20 @@ public enum GiphyApiKeyStore {
         else { try Keychain.save(service: service, account: account, secret: k) }
     }
 }
+
+/// The token of the Telegram bot whose Bot API reads sticker sets for "Import from Telegram".
+public enum TelegramBotTokenStore {
+    static let service = "corvus"
+    static let account = "telegram-bot-token"
+
+    public static func load() throws -> String {
+        (try Keychain.load(service: service, account: account) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// An empty token removes the entry.
+    public static func save(_ token: String) throws {
+        let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { try Keychain.clear(service: service, account: account) }
+        else { try Keychain.save(service: service, account: account, secret: t) }
+    }
+}
