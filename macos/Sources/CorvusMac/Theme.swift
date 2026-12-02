@@ -3,6 +3,10 @@ import SwiftUI
 
 /// Colours and metrics shared by the views (Signal Desktop's own design tokens, light / dark).
 enum Theme {
+    /// Height of the bars at the bottom of the window (the sidebar's tabs, the composer with one line), so
+    /// that their top edges meet across the sidebar's edge.
+    static let bottomBarHeight: CGFloat = 54
+
     static let signalBlue = Color(nsColor: rgb(0x2267f5))
 
     static func rgb(_ v: UInt32) -> NSColor {

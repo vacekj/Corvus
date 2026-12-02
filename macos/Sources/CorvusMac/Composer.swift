@@ -124,6 +124,7 @@ struct ComposerArea: View {
         .onChange(of: model.canSendViewOnce) { _, ok in if !ok { model.viewOnceNext = false } }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .frame(minHeight: Theme.bottomBarHeight)
         .background(Theme.chrome)
         .overlay(alignment: .top) { Divider() }
     }

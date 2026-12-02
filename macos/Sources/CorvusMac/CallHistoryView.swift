@@ -116,15 +116,13 @@ struct SidebarTabBar: View {
     private let store = CallHistoryStore.shared
 
     var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 0) {
-                tab(.chats, "Chats", "bubble.left.and.bubble.right", dot: model.totalUnread > 0 ? Theme.signalBlue : nil)
-                tab(.calls, "Calls", "phone", dot: store.unseenMissed > 0 ? Color.red : nil)
-                    .disabled(!model.historyReady)
-            }
-            .padding(.vertical, 4)
+        HStack(spacing: 0) {
+            tab(.chats, "Chats", "bubble.left.and.bubble.right", dot: model.totalUnread > 0 ? Theme.signalBlue : nil)
+            tab(.calls, "Calls", "phone", dot: store.unseenMissed > 0 ? Color.red : nil)
+                .disabled(!model.historyReady)
         }
+        .frame(height: Theme.bottomBarHeight)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func tab(_ tab: AppChrome.SidebarTab, _ title: String, _ symbol: String, dot: Color?) -> some View {
