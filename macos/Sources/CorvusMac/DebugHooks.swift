@@ -190,11 +190,17 @@ enum DebugHooks {
                     out.map { $0.animated ? "yes" : "no" } ?? "failed", out?.data.count ?? 0, (CACurrentMediaTime() - t) * 1000).utf8))
             }
         case "telegram-connect":
-            // telegram-connect <api_id> <api_hash>: signs in with credentials kept in memory (states go to the log)
+            // telegram-connect [<api_id> <api_hash>]: signs in (the built-in credentials without arguments), with
+            // anything stored kept in memory; the states go to the log
             let a = arg.split(separator: " ").map(String.init)
-            guard a.count == 2 else { break }
-            TelegramStickerSync.debugCredentials = [:]
-            model.telegram.connect(apiId: a[0], apiHash: a[1])
+            if a.count == 2 {
+                TelegramStickerSync.debugCredentials = [:]
+                model.telegram.connect(apiId: a[0], apiHash: a[1])
+            } else {
+                TelegramStickerSync.debugCredentials = [TelegramKeychain.apiId: TelegramStickerSync.builtInApiId,
+                                                       TelegramKeychain.apiHash: TelegramStickerSync.builtInApiHash]
+                model.telegram.connect()
+            }
             Task {
                 var last = ""
                 for _ in 0..<40 {

@@ -54,12 +54,26 @@ final class TelegramStickerSync {
     @ObservationIgnored static var debugCredentials: [String: String]?
     #endif
 
+    /// The credentials Telegram's open-source macOS app publishes (telegram-macos, ApiCredentials/Config.swift),
+    /// used unless the user entered their own from my.telegram.org.
+    static let builtInApiId = "9"
+    static let builtInApiHash = "3975f648bb682ee889f35483bc618d1c"
+
     static func credential(_ account: String) -> String {
         #if DEBUG
         if let d = debugCredentials { return d[account] ?? "" }
         #endif
-        return TelegramKeychain.load(account)
+        let stored = TelegramKeychain.load(account)
+        guard stored.isEmpty else { return stored }
+        switch account {
+        case TelegramKeychain.apiId: return builtInApiId
+        case TelegramKeychain.apiHash: return builtInApiHash
+        default: return ""
+        }
     }
+
+    /// Telegram refused the credentials in use: the user is asked for their own.
+    private(set) var needsOwnCredentials = false
 
     static func setCredential(_ account: String, _ value: String) throws {
         #if DEBUG
@@ -68,7 +82,6 @@ final class TelegramStickerSync {
         try TelegramKeychain.save(account, value)
     }
 
-    var hasCredentials: Bool { !Self.credential(TelegramKeychain.apiId).isEmpty && !Self.credential(TelegramKeychain.apiHash).isEmpty }
     var isReady: Bool { if case .ready = login { true } else { false } }
     static var librariesAvailable: Bool { TDJSON.shared != nil }
 
@@ -76,10 +89,17 @@ final class TelegramStickerSync {
 
     /// At launch: reconnects if the user connected before.
     func startIfConnected() {
-        guard UserDefaults.standard.bool(forKey: Self.connectedKey), client == nil, hasCredentials else { return }
+        guard UserDefaults.standard.bool(forKey: Self.connectedKey), client == nil else { return }
         start()
     }
 
+    /// Signs in with the built-in credentials.
+    func connect() {
+        stepError = nil
+        start()
+    }
+
+    /// Signs in with the user's own api_id and api_hash.
     func connect(apiId: String, apiHash: String) {
         do {
             try Self.setCredential(TelegramKeychain.apiId, apiId)
@@ -88,6 +108,7 @@ final class TelegramStickerSync {
             login = .failed("Could not keep the credentials in the keychain: \(error.localizedDescription)")
             return
         }
+        needsOwnCredentials = false
         start()
     }
 
@@ -133,12 +154,13 @@ final class TelegramStickerSync {
         do { try await client.call(request) } catch {
             let m = error.localizedDescription
             if m.contains("API_ID") || m.contains("API_HASH") {
-                // Wrong credentials: asked for again.
+                // Refused credentials (the built-in ones can be rate limited): the user's own are asked for.
                 try? Self.setCredential(TelegramKeychain.apiId, "")
                 try? Self.setCredential(TelegramKeychain.apiHash, "")
                 UserDefaults.standard.set(false, forKey: Self.connectedKey)
                 client.send(["@type": "close"])
-                login = .failed("Telegram did not accept this api_id and api_hash.")
+                needsOwnCredentials = true
+                login = .failed("Telegram did not accept the app credentials (\(m)). Enter your own from my.telegram.org.")
                 return
             }
             let known = ["PHONE_CODE_INVALID": "Wrong code.", "PHONE_CODE_EXPIRED": "The code expired; ask for a new one.",

@@ -22,9 +22,8 @@ struct TelegramSettings: View {
                     if case .failed(let e) = sync.login {
                         Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     }
-                    if sync.hasCredentials {
-                        Button("Connect Telegram") { sync.connect(apiId: TelegramStickerSync.credential(TelegramKeychain.apiId),
-                                                                  apiHash: TelegramStickerSync.credential(TelegramKeychain.apiHash)) }
+                    if !sync.needsOwnCredentials {
+                        Button("Connect Telegram") { sync.connect() }
                     } else {
                         TextField("api_id", text: $apiId)
                         TextField("api_hash", text: $apiHash)
@@ -113,7 +112,8 @@ struct QRCodeImage: View {
         let f = CIFilter.qrCodeGenerator()
         f.message = Data(text.utf8)
         f.correctionLevel = "M"
-        guard let out = f.outputImage,
+        // Scaled up as pixels (each module a 12 px square): scaling the tiny image when drawn blurs it.
+        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)),
               let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
