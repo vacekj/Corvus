@@ -22,6 +22,7 @@ pub static DEFAULT_DEVICE_ID: LazyLock<libsignal_core::DeviceId> =
 
 mod account;
 mod cdn;
+mod stickers;
 mod proxied;
 mod error;
 mod groups;
@@ -30,6 +31,7 @@ pub(crate) mod response;
 
 pub use account::*;
 pub use cdn::*;
+pub use stickers::*;
 pub use error::*;
 pub(crate) use response::SignalServiceResponse;
 

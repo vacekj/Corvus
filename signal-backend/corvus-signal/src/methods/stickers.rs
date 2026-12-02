@@ -1,4 +1,4 @@
-//! listStickerPacks, getSticker, addStickerPack (pack creation is not supported).
+//! listStickerPacks, getSticker, addStickerPack, uploadStickerPack.
 
 use std::rc::Rc;
 
@@ -127,12 +127,95 @@ async fn add_pack(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
     Ok(json!({}))
 }
 
-async fn upload_pack(_ctx: Rc<Ctx>, _p: Value) -> Result<Value, RpcError> {
-    Err(RpcError::not_supported("Creating sticker packs"))
+/// Creates a pack from signal-cli's manifest.json (title, author, cover, stickers with file, emoji and
+/// content type, the files next to it), like Signal Desktop's sticker creator: a random pack key encrypts
+/// the manifest and every sticker (as attachments, with the key derived for sticker packs), each file goes
+/// to CDN 0 with an upload form from the server. Answers with the pack's signal.art link.
+async fn upload_pack(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
+    use futures::{StreamExt, TryStreamExt};
+    use presage::libsignal_service::{attachment_cipher::encrypt_in_place, sticker_cipher::derive_key};
+    use presage::proto::{Pack, pack};
+    use prost::Message as _;
+    use rand::RngCore;
+
+    let a = ctx.account()?;
+    let path = std::path::PathBuf::from(req_str(&p, "path")?);
+    let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    let manifest: Value = serde_json::from_slice(&std::fs::read(&path).map_err(fail)?)
+        .map_err(|e| RpcError::invalid_params(format!("manifest.json: {e}")))?;
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let entries = manifest.get("stickers").and_then(Value::as_array).cloned().unwrap_or_default();
+    if entries.is_empty() || entries.len() > 200 {
+        return Err(RpcError::invalid_params("A sticker pack has 1 to 200 stickers"));
+    }
+    let mut files = Vec::with_capacity(entries.len());
+    let mut stickers = Vec::with_capacity(entries.len());
+    for (i, e) in entries.iter().enumerate() {
+        let file = text(e, "file");
+        if file.is_empty() || file.contains('/') || file.contains("..") {
+            return Err(RpcError::invalid_params("Sticker file names must be plain names"));
+        }
+        files.push(std::fs::read(dir.join(&file)).map_err(fail)?);
+        let content_type = Some(text(e, "contentType")).filter(|c| !c.is_empty()).unwrap_or_else(|| "image/png".into());
+        stickers.push(pack::Sticker { id: Some(i as u32), emoji: Some(text(e, "emoji")), content_type: Some(content_type) });
+    }
+    let cover_file = manifest.get("cover").map(|c| text(c, "file")).unwrap_or_default();
+    let cover = entries.iter().position(|e| text(e, "file") == cover_file).unwrap_or(0);
+    let manifest_proto = Pack {
+        title: Some(text(&manifest, "title")),
+        author: Some(text(&manifest, "author")),
+        cover: Some(stickers[cover].clone()),
+        stickers,
+    };
+
+    let mut pack_key = [0u8; 32];
+    rand::rng().fill_bytes(&mut pack_key);
+    let key = derive_key(&pack_key).map_err(fail)?;
+    let encrypt = |mut data: Vec<u8>| {
+        let mut iv = [0u8; 16];
+        rand::rng().fill_bytes(&mut iv);
+        encrypt_in_place(iv, key, &mut data);
+        data
+    };
+    let mut push = a.manager().push_service();
+    let form = push.get_sticker_pack_upload_form(files.len()).await.map_err(fail)?;
+    if form.stickers.len() != files.len() {
+        return Err(fail("The server sent forms for another number of stickers"));
+    }
+    // The stickers several at a time, the manifest last (the pack is complete once it is there).
+    let push_ref = &push;
+    futures::stream::iter(form.stickers.iter())
+        .map(|item| {
+            let data = files.get(item.id as usize).cloned();
+            let encrypted = data.map(encrypt);
+            async move {
+                let data = encrypted.ok_or_else(|| fail("The server sent a form for an unknown sticker"))?;
+                push_ref.upload_sticker_pack_file(item, data).await.map_err(fail)
+            }
+        })
+        .buffer_unordered(16)
+        .try_collect::<Vec<()>>()
+        .await?;
+    push.upload_sticker_pack_file(&form.manifest, encrypt(manifest_proto.encode_to_vec())).await.map_err(fail)?;
+    Ok(json!({"url": format!("https://signal.art/addstickers/#pack_id={}&pack_key={}", form.pack_id, hex::encode(pack_key))}))
 }
 
 #[cfg(test)]
 mod tests {
+    /// What upload_pack encrypts is what Signal clients decrypt with the pack key (fetch_sticker's way).
+    #[test]
+    fn sticker_encryption_round_trip() {
+        use presage::libsignal_service::{attachment_cipher::{decrypt_in_place, encrypt_in_place}, sticker_cipher::derive_key};
+        let pack_key = [7u8; 32];
+        let key = derive_key(&pack_key).unwrap();
+        let plain = b"\x89PNG sticker bytes".to_vec();
+        let mut data = plain.clone();
+        encrypt_in_place([1u8; 16], key, &mut data);
+        assert_ne!(data, plain);
+        decrypt_in_place(derive_key(&pack_key).unwrap(), &mut data).unwrap();
+        assert_eq!(data, plain);
+    }
+
     #[test]
     fn pack_uri() {
         let id = "00".repeat(16);

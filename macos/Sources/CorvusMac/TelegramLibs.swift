@@ -2,26 +2,6 @@ import AppKit
 import CorvusCore
 import Foundation
 
-/// TDLib and rlottie (scripts/fetch-telegram-libs.sh) are loaded when the Telegram sticker import first needs
-/// them: from the app's Frameworks, or from .build/vendor/lib in development builds.
-enum TelegramLibs {
-    private static let devDir = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().appendingPathComponent("../../.build/vendor/lib").standardized
-
-    static func open(_ name: String) -> UnsafeMutableRawPointer? {
-        let candidates = [Bundle.main.privateFrameworksURL?.appendingPathComponent(name), devDir.appendingPathComponent(name)]
-        for case let url? in candidates where FileManager.default.fileExists(atPath: url.path) {
-            if let h = dlopen(url.path, RTLD_NOW | RTLD_LOCAL) { return h }
-        }
-        return nil
-    }
-
-    static func symbol<T>(_ handle: UnsafeMutableRawPointer, _ name: String, as: T.Type) -> T? {
-        guard let p = dlsym(handle, name) else { return nil }
-        return unsafeBitCast(p, to: T.self)
-    }
-}
-
 /// TDLib's JSON interface: requests go out as JSON objects, answers and updates come back on a thread of
 /// their own and are handed to the main actor.
 final class TDJSON: @unchecked Sendable {
@@ -165,67 +145,3 @@ final class TDClient {
     }
 }
 
-/// rlottie: renders a Lottie animation (a Telegram animated sticker) to pictures.
-enum RLottie {
-    private typealias FromData = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>) -> OpaquePointer?
-    private typealias Destroy = @convention(c) (OpaquePointer) -> Void
-    private typealias TotalFrame = @convention(c) (OpaquePointer) -> Int
-    private typealias FrameRate = @convention(c) (OpaquePointer) -> Double
-    private typealias Render = @convention(c) (OpaquePointer, Int, UnsafeMutablePointer<UInt32>, Int, Int, Int) -> Void
-
-    private struct Lib: @unchecked Sendable {
-        let fromData: FromData, destroy: Destroy, totalFrame: TotalFrame, frameRate: FrameRate, render: Render
-    }
-
-    private static let lib: Lib? = {
-        guard let h = TelegramLibs.open("librlottie.0.dylib"),
-              let a = TelegramLibs.symbol(h, "lottie_animation_from_data", as: FromData.self),
-              let b = TelegramLibs.symbol(h, "lottie_animation_destroy", as: Destroy.self),
-              let c = TelegramLibs.symbol(h, "lottie_animation_get_totalframe", as: TotalFrame.self),
-              let d = TelegramLibs.symbol(h, "lottie_animation_get_framerate", as: FrameRate.self),
-              let e = TelegramLibs.symbol(h, "lottie_animation_render", as: Render.self) else { return nil }
-        return Lib(fromData: a, destroy: b, totalFrame: c, frameRate: d, render: e)
-    }()
-
-    static var available: Bool { lib != nil }
-
-    /// Up to `maxSeconds` of the animation at about `fps` frames a second, `side` pixels square. With `still`,
-    /// only the middle frame.
-    static func render(json: Data, side: Int = StickerRules.side, maxSeconds: Double = 2.9, fps: Double = 15,
-                       still: Bool = false) -> (images: [CGImage], delays: [Double])? {
-        guard let lib, let text = String(data: json, encoding: .utf8) else { return nil }
-        let key = UUID().uuidString
-        guard let anim = text.withCString({ t in key.withCString { k in "".withCString { lib.fromData(t, k, $0) } } }) else { return nil }
-        defer { lib.destroy(anim) }
-        let total = lib.totalFrame(anim)
-        let rate = lib.frameRate(anim)
-        guard total > 0, rate > 0 else { return nil }
-        let frames: [Int]
-        let delay: Double
-        if still {
-            frames = [total / 2]
-            delay = 0
-        } else {
-            let shown = min(total, Int(maxSeconds * rate))
-            let step = max(1, Int((rate / fps).rounded()))
-            frames = Array(stride(from: 0, to: shown, by: step))
-            delay = Double(step) / rate
-        }
-        var buffer = [UInt32](repeating: 0, count: side * side)
-        var images: [CGImage] = []
-        for f in frames {
-            for i in buffer.indices { buffer[i] = 0 }
-            buffer.withUnsafeMutableBufferPointer { lib.render(anim, f, $0.baseAddress!, side, side, side * 4) }
-            let data = buffer.withUnsafeBytes { Data($0) }
-            guard let provider = CGDataProvider(data: data as CFData),
-                  let img = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
-                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                    bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue
-                                                             | CGImageAlphaInfo.premultipliedFirst.rawValue),
-                                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-            else { return nil }
-            images.append(img)
-        }
-        return (images, Array(repeating: delay, count: images.count))
-    }
-}

@@ -266,44 +266,92 @@ final class TelegramStickerSync {
         if !working { Task { await work() } }
     }
 
+    /// Up to three sets at a time (a set spends most of its time waiting for downloads and uploads).
     private func work() async {
         working = true
-        defer { working = false; status = "" }
-        while !queue.isEmpty, let client, let model {
-            let id = queue.removeFirst()
-            let request: [String: Any] = id.hasPrefix("name:")
-                ? ["@type": "searchStickerSet", "name": String(id.dropFirst(5))]
-                : ["@type": "getStickerSet", "set_id": id]
-            guard let o = try? await client.call(request), let set = TelegramStickerSet.parse(o) else {
-                status = ""
-                if id.hasPrefix("name:") { model.showFlash("Telegram has no sticker set “\(id.dropFirst(5))”.", seconds: 6) }
-                continue
+        defer { working = false; progress.removeAll(); status = "" }
+        await withTaskGroup(of: Void.self) { group in
+            var running = 0
+            @MainActor func startNext() -> Bool {
+                guard !queue.isEmpty else { return false }
+                let id = queue.removeFirst()
+                group.addTask { @MainActor in await self.importOne(id) }
+                return true
             }
-            if imported[set.id]?.complete == true {
-                if id.hasPrefix("name:") { model.showFlash("“\(set.title)” is already imported.", seconds: 5) }
-                continue
+            while running < 3, startNext() { running += 1 }
+            while running > 0 {
+                await group.next()
+                running -= 1
+                while running < 3, startNext() { running += 1 } // the queue may have grown meanwhile
             }
-            if let e = await importSet(set, client: client, model: model) {
-                model.showFlash("Could not import “\(set.title)” from Telegram: \(e)", seconds: 10)
-            } else {
-                model.showFlash("Imported “\(set.title)” from Telegram.", seconds: 5)
-            }
+        }
+    }
+
+    private func importOne(_ id: String) async {
+        guard let client, let model else { return }
+        let request: [String: Any] = id.hasPrefix("name:")
+            ? ["@type": "searchStickerSet", "name": String(id.dropFirst(5))]
+            : ["@type": "getStickerSet", "set_id": id]
+        guard let o = try? await client.call(request), let set = TelegramStickerSet.parse(o) else {
+            if id.hasPrefix("name:") { model.showFlash("Telegram has no sticker set “\(id.dropFirst(5))”.", seconds: 6) }
+            return
+        }
+        if imported[set.id]?.complete == true {
+            if id.hasPrefix("name:") { model.showFlash("“\(set.title)” is already imported.", seconds: 5) }
+            return
+        }
+        if let e = await importSet(set, client: client, model: model) {
+            model.showFlash("Could not import “\(set.title)” from Telegram: \(e)", seconds: 10)
+        } else {
+            model.showFlash("Imported “\(set.title)” from Telegram.", seconds: 5)
+        }
+        progress[set.id] = nil
+        refreshStatus()
+    }
+
+    /// Sets being imported: title, stickers converted, stickers in all.
+    @ObservationIgnored private var progress: [String: (title: String, done: Int, total: Int)] = [:]
+
+    private func refreshStatus() {
+        guard !progress.isEmpty else { status = ""; return }
+        if progress.count == 1, let p = progress.values.first {
+            status = p.done < p.total ? "Importing “\(p.title)”: \(p.done) of \(p.total)" : "Uploading “\(p.title)” to Signal …"
+        } else {
+            let done = progress.values.reduce(0) { $0 + $1.done }, total = progress.values.reduce(0) { $0 + $1.total }
+            status = "Importing \(progress.count) packs: \(done) of \(total) stickers"
+        }
+    }
+
+    /// Conversions use every core and no more (each keeps one busy), whichever sets they belong to.
+    private static let converters: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount)
+        q.qualityOfService = .utility
+        return q
+    }()
+
+    private static func convert(_ s: TelegramStickerSet.Sticker, data: Data?, thumbnail: Data?) async -> StickerImageConverter.Output? {
+        await withCheckedContinuation { c in
+            converters.addOperation { c.resume(returning: TelegramStickerConverter.convert(s, data: data, thumbnail: thumbnail)) }
         }
     }
 
     /// Converts and uploads `set` (in parts of at most 200 stickers); returns an error text or nil.
     private func importSet(_ set: TelegramStickerSet, client: TDClient, model: AppModel) async -> String? {
         let title = set.title.isEmpty ? set.name : set.title
-        status = "Importing “\(title)” …"
-        var converted: [Int: (StickerImageConverter.Output, String)] = [:]
+        progress[set.id] = (title, 0, set.stickers.count)
+        refreshStatus()
+        // Every file is asked for at once: Telegram sends them in parallel while the first ones convert.
+        for s in set.stickers {
+            client.send(["@type": "downloadFile", "file_id": s.fileId, "priority": 16, "offset": 0, "limit": 0, "synchronous": false])
+        }
         let download: @MainActor (Int) async -> Data? = { fileId in
-            guard let f = try? await client.call(["@type": "downloadFile", "file_id": fileId, "priority": 1,
+            guard let f = try? await client.call(["@type": "downloadFile", "file_id": fileId, "priority": 16,
                                                   "offset": 0, "limit": 0, "synchronous": true]),
                   let path = (f["local"] as? [String: Any])?["path"] as? String, !path.isEmpty else { return nil }
             return try? Data(contentsOf: URL(fileURLWithPath: path))
         }
-        var done = 0
-        // Four at a time: Lottie and video conversions keep a core busy each.
+        var converted: [Int: (StickerImageConverter.Output, String)] = [:]
         await withTaskGroup(of: (Int, StickerImageConverter.Output?).self) { group in
             var next = 0
             func start() {
@@ -312,16 +360,17 @@ final class TelegramStickerSync {
                 next += 1
                 group.addTask { @MainActor in
                     let main = await download(s.fileId)
-                    let thumb = s.thumbnailIsStill ? await s.thumbnailFileId.asyncMap(download) ?? nil : nil
-                    let out = await Task.detached(priority: .utility) { TelegramStickerConverter.convert(s, data: main, thumbnail: thumb) }.value
-                    return (i, out)
+                    if let out = await Self.convert(s, data: main, thumbnail: nil) { return (i, out) }
+                    // The still thumbnail only when the sticker itself could not be converted.
+                    guard s.thumbnailIsStill, let id = s.thumbnailFileId, let thumb = await download(id) else { return (i, nil) }
+                    return (i, await Self.convert(s, data: nil, thumbnail: thumb))
                 }
             }
-            for _ in 0..<4 { start() }
+            for _ in 0..<12 { start() }
             for await (i, out) in group {
                 if let out { converted[i] = (out, set.stickers[i].emoji) }
-                done += 1
-                status = "Importing “\(title)”: \(done) of \(set.stickers.count)"
+                progress[set.id]?.done += 1
+                refreshStatus()
                 start()
             }
         }
@@ -340,7 +389,6 @@ final class TelegramStickerSync {
                 let e = emoji.trimmingCharacters(in: .whitespaces)
                 drafts.append(StickerDraft(file: file, emoji: e.isEmpty ? "🙂" : String(e.prefix(1)), animated: out.animated))
             }
-            status = parts.count > 1 ? "Uploading “\(title)” (\(p + 1) of \(parts.count)) to Signal …" : "Uploading “\(title)” to Signal …"
             let manifest = StickerManifest(title: StickerPackSplit.title(title, part: p, of: parts.count), author: "Telegram",
                                            stickers: drafts)
             switch await model.uploadStickerPack(manifest, images: images) {
@@ -376,60 +424,3 @@ private extension Optional {
     }
 }
 
-/// One Telegram sticker in Signal's format (off the main thread).
-enum TelegramStickerConverter {
-    static func convert(_ s: TelegramStickerSet.Sticker, data: Data?, thumbnail: Data?) -> StickerImageConverter.Output? {
-        switch s.format {
-        case .webp:
-            if let data, let out = try? StickerImageConverter.convert(data) { return out }
-        case .tgs:
-            if let data, let json = Gzip.decompress(data) {
-                if let r = RLottie.render(json: json), let out = try? StickerImageConverter.convert(images: r.images, delays: r.delays) {
-                    return out
-                }
-                // Too big as an animation: its middle frame.
-                if let r = RLottie.render(json: json, still: true), let out = try? StickerImageConverter.convert(images: r.images) {
-                    return out
-                }
-            }
-        case .webm:
-            if let data {
-                if let apng = VideoSticker.animatedPNG(fromWebM: data), let out = try? StickerImageConverter.convert(apng) { return out }
-                if let still = VideoSticker.animatedPNG(fromWebM: data, still: true), let out = try? StickerImageConverter.convert(still) {
-                    return out
-                }
-            }
-        }
-        if let thumbnail { return try? StickerImageConverter.convert(thumbnail) }
-        return nil
-    }
-}
-
-/// WebM video stickers → animated PNG (at most 3 s, 512 px), through ffmpeg if it is installed.
-enum VideoSticker {
-    static let ffmpeg: String? = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-        .first { FileManager.default.isExecutableFile(atPath: $0) }
-
-    static func animatedPNG(fromWebM data: Data, still: Bool = false) -> Data? {
-        guard let ffmpeg else { return nil }
-        let dir = AppPaths.tempDir.appendingPathComponent("tgsticker-" + UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let input = dir.appendingPathComponent("in.webm"), output = dir.appendingPathComponent("out.png")
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try data.write(to: input)
-        } catch { return nil }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: ffmpeg)
-        // libvpx-vp9 keeps the transparency of the video; 12 frames a second keeps the PNG small.
-        let scale = "scale=512:512:force_original_aspect_ratio=decrease"
-        p.arguments = ["-v", "error", "-y", "-c:v", "libvpx-vp9", "-i", input.path]
-            + (still ? ["-vf", scale, "-frames:v", "1", "-f", "apng", output.path]
-                     : ["-t", "2.9", "-vf", "fps=12," + scale, "-plays", "0", "-f", "apng", output.path])
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return nil }
-        p.waitUntilExit()
-        return p.terminationStatus == 0 ? try? Data(contentsOf: output) : nil
-    }
-}

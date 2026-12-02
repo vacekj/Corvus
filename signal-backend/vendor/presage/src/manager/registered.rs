@@ -237,6 +237,11 @@ impl<S: Store> Manager<S, Registered> {
         self.state.identified_push_service()
     }
 
+    /// The account's push service, for requests presage has no method for (creating sticker packs).
+    pub fn push_service(&self) -> PushService {
+        self.identified_push_service()
+    }
+
     /// Returns a clone of a cached push service (without credentials).
     ///
     /// If no service is yet cached, it will create and cache one.
