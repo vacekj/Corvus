@@ -12,6 +12,7 @@ struct SettingsView: View {
             NotificationSettingsView().tabItem { Label("Notifications", systemImage: "bell.badge") }
             PrivacySettingsView().tabItem { Label("Privacy", systemImage: "hand.raised") }
             AgentSettings().tabItem { Label("Agents", systemImage: "sparkles") }
+            TelegramSettings().tabItem { Label("Telegram", systemImage: "paperplane") }
             ProfileEditor().tabItem { Label("Profile", systemImage: "person.crop.circle") }
             AdvancedSettings().tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
         }

@@ -2,139 +2,406 @@ import AppKit
 import CorvusCore
 import Foundation
 
-/// Importing a Telegram sticker set: the set is read with the Telegram Bot API (`getStickerSet`, `getFile`;
-/// it needs a bot token, made with @BotFather), every sticker is converted to Signal's format, and the result
-/// is uploaded as a new Signal sticker pack and installed.
+/// Telegram sticker packs in Signal: Corvus signs in to the user's Telegram account as a Telegram client
+/// (TDLib; a QR code scanned with the phone, once), copies every installed sticker set into a Signal pack
+/// and keeps doing so for sets added later, while it runs. A t.me/addstickers link imports any set.
 ///
-/// Still stickers (WebP) convert directly. Video stickers (WebM) become animated PNGs with ffmpeg when it is
-/// installed (Homebrew). Animated stickers (Lottie) cannot be drawn here: their still thumbnail is used.
-extension AppModel {
-    struct TelegramImportProgress {
+/// Every sticker format converts: WebP stills directly, Lottie animations (.tgs) with rlottie, WebM videos
+/// with ffmpeg (Homebrew) — each as an animated PNG within Signal's 300 KB, or a still frame when that cannot
+/// be made small enough. Sets with more than 200 stickers become several packs.
+@MainActor @Observable
+final class TelegramStickerSync {
+    enum Login: Equatable {
+        case off                       // not connected
+        case starting
+        case qr(String)                // tg://login?token=… to scan with the phone
+        case phone                     // the user chose to type a number
+        case code
+        case password(hint: String)
+        case ready(name: String)
+        case failed(String)
+    }
+
+    private(set) var login: Login = .off
+    /// What the import is doing ("" when idle).
+    private(set) var status = ""
+    /// Telegram set id → what was imported of it.
+    private(set) var imported: [String: Record] = [:]
+
+    struct Record: Codable, Equatable {
+        var title: String
+        var packs: [String] = []       // signal.art links, one per part
+        var parts = 1
+        var complete: Bool { packs.count >= parts }
+    }
+
+    @ObservationIgnored weak var model: AppModel?
+    @ObservationIgnored private var client: TDClient?
+    @ObservationIgnored private var queue: [String] = []           // set ids (or "name:<short name>")
+    @ObservationIgnored private var working = false
+
+    private static let connectedKey = "telegram.connected"
+    static let autoImportKey = "telegram.autoImport"
+    private var autoImport: Bool { UserDefaults.standard.object(forKey: Self.autoImportKey) as? Bool ?? true }
+
+    init(model: AppModel) {
+        self.model = model
+        imported = Self.loadRecords()
+    }
+
+    #if DEBUG
+    /// UI checks: credentials kept in memory instead of the keychain.
+    @ObservationIgnored static var debugCredentials: [String: String]?
+    #endif
+
+    static func credential(_ account: String) -> String {
+        #if DEBUG
+        if let d = debugCredentials { return d[account] ?? "" }
+        #endif
+        return TelegramKeychain.load(account)
+    }
+
+    static func setCredential(_ account: String, _ value: String) throws {
+        #if DEBUG
+        if debugCredentials != nil { debugCredentials?[account] = value; return }
+        #endif
+        try TelegramKeychain.save(account, value)
+    }
+
+    var hasCredentials: Bool { !Self.credential(TelegramKeychain.apiId).isEmpty && !Self.credential(TelegramKeychain.apiHash).isEmpty }
+    var isReady: Bool { if case .ready = login { true } else { false } }
+    static var librariesAvailable: Bool { TDJSON.shared != nil }
+
+    // MARK: Connecting
+
+    /// At launch: reconnects if the user connected before.
+    func startIfConnected() {
+        guard UserDefaults.standard.bool(forKey: Self.connectedKey), client == nil, hasCredentials else { return }
+        start()
+    }
+
+    func connect(apiId: String, apiHash: String) {
+        do {
+            try Self.setCredential(TelegramKeychain.apiId, apiId)
+            try Self.setCredential(TelegramKeychain.apiHash, apiHash)
+        } catch {
+            login = .failed("Could not keep the credentials in the keychain: \(error.localizedDescription)")
+            return
+        }
+        start()
+    }
+
+    private func start() {
+        guard client == nil else { return }
+        guard let c = TDClient() else {
+            login = .failed("The Telegram library is missing from this build.")
+            return
+        }
+        login = .starting
+        client = c
+        c.onUpdate = { [weak self] in self?.update($0) }
+    }
+
+    /// Signs out of Telegram and forgets its local data (the imported packs stay in Signal).
+    func disconnect() {
+        UserDefaults.standard.set(false, forKey: Self.connectedKey)
+        guard let client else { login = .off; return }
+        client.send(["@type": "logOut"])
+        login = .off
+    }
+
+    func usePhoneNumber() { login = .phone }
+
+    func usePhoneNumber(_ number: String) {
+        Task { await run(["@type": "setAuthenticationPhoneNumber", "phone_number": number]) }
+    }
+
+    func useQRCode() {
+        Task { await run(["@type": "requestQrCodeAuthentication", "other_user_ids": [Int]()]) }
+    }
+
+    func submitCode(_ code: String) {
+        Task { await run(["@type": "checkAuthenticationCode", "code": code]) }
+    }
+
+    func submitPassword(_ password: String) {
+        Task { await run(["@type": "checkAuthenticationPassword", "password": password]) }
+    }
+
+    private func run(_ request: [String: Any]) async {
+        guard let client else { return }
+        do { try await client.call(request) } catch {
+            let m = error.localizedDescription
+            if m.contains("API_ID") || m.contains("API_HASH") {
+                // Wrong credentials: asked for again.
+                try? Self.setCredential(TelegramKeychain.apiId, "")
+                try? Self.setCredential(TelegramKeychain.apiHash, "")
+                UserDefaults.standard.set(false, forKey: Self.connectedKey)
+                client.send(["@type": "close"])
+                login = .failed("Telegram did not accept this api_id and api_hash.")
+                return
+            }
+            let known = ["PHONE_CODE_INVALID": "Wrong code.", "PHONE_CODE_EXPIRED": "The code expired; ask for a new one.",
+                         "PASSWORD_HASH_INVALID": "Wrong password.", "PHONE_NUMBER_INVALID": "Not a valid phone number.",
+                         "PHONE_NUMBER_BANNED": "Telegram does not allow this phone number."]
+            let text = known.first { m.contains($0.key) }?.value ?? m
+            // The step stays: the user can correct what they typed.
+            switch login {
+            case .code, .password, .phone: showStepError(text)
+            default: login = .failed(text)
+            }
+        }
+    }
+
+    /// An error shown under the current sign-in step.
+    private(set) var stepError: String?
+    private func showStepError(_ text: String) {
+        stepError = text
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            if stepError == text { stepError = nil }
+        }
+    }
+
+    private func update(_ o: [String: Any]) {
+        switch o["@type"] as? String {
+        case "updateAuthorizationState":
+            authorization(o["authorization_state"] as? [String: Any] ?? [:])
+        case "error":
+            // An answer to a request sent without waiting for it (the parameters): sign-in cannot go on.
+            if login == .starting { login = .failed(o["message"] as? String ?? "Telegram refused to start.") }
+        case "updateInstalledStickerSets":
+            guard autoImport, isReady else { return }
+            for id in (o["sticker_set_ids"] as? [Any] ?? []).map(TelegramStickerSet.idString) where !id.isEmpty {
+                enqueue(id)
+            }
+        default:
+            break
+        }
+    }
+
+    private func authorization(_ s: [String: Any]) {
+        guard let client else { return }
+        switch s["@type"] as? String {
+        case "authorizationStateWaitTdlibParameters":
+            let dir = AppPaths.dataDir.appendingPathComponent("telegram", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var key = Self.credential(TelegramKeychain.databaseKey)
+            if key.isEmpty {
+                var bytes = [UInt8](repeating: 0, count: 32)
+                _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+                key = Data(bytes).base64EncodedString()
+                try? Self.setCredential(TelegramKeychain.databaseKey, key)
+            }
+            client.send(["@type": "setTdlibParameters",
+                         "database_directory": dir.path, "files_directory": dir.appendingPathComponent("files").path,
+                         "database_encryption_key": key,
+                         "use_file_database": true, "use_chat_info_database": false, "use_message_database": false,
+                         "use_secret_chats": false,
+                         "api_id": Int(Self.credential(TelegramKeychain.apiId)) ?? 0,
+                         "api_hash": Self.credential(TelegramKeychain.apiHash),
+                         "system_language_code": Locale.current.language.languageCode?.identifier ?? "en",
+                         "device_model": "Mac", "system_version": ProcessInfo.processInfo.operatingSystemVersionString,
+                         "application_version": "Corvus " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")])
+        case "authorizationStateWaitPhoneNumber":
+            stepError = nil
+            if login != .phone { useQRCode() }
+        case "authorizationStateWaitOtherDeviceConfirmation":
+            login = .qr(s["link"] as? String ?? "")
+        case "authorizationStateWaitCode":
+            stepError = nil
+            login = .code
+        case "authorizationStateWaitPassword":
+            stepError = nil
+            login = .password(hint: s["password_hint"] as? String ?? "")
+        case "authorizationStateWaitEmailAddress", "authorizationStateWaitEmailCode", "authorizationStateWaitRegistration":
+            login = .failed("Sign in to this Telegram account in a Telegram app first.")
+        case "authorizationStateReady":
+            UserDefaults.standard.set(true, forKey: Self.connectedKey)
+            Task {
+                let me = try? await client.call(["@type": "getMe"])
+                let name = [me?["first_name"] as? String, me?["last_name"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+                login = .ready(name: name.joined(separator: " "))
+                if autoImport { importInstalled() }
+            }
+        case "authorizationStateLoggingOut":
+            login = .off
+        case "authorizationStateClosed":
+            client.forget()
+            self.client = nil
+            queue.removeAll()
+            if !UserDefaults.standard.bool(forKey: Self.connectedKey) {
+                // Signed out: TDLib's data is of no use any more.
+                try? FileManager.default.removeItem(at: AppPaths.dataDir.appendingPathComponent("telegram", isDirectory: true))
+                if case .failed = login {} else { login = .off }
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: Importing
+
+    /// Every installed set (stickers, masks and custom emoji) not imported yet.
+    func importInstalled() {
+        guard let client, isReady else { return }
+        Task {
+            for type in ["stickerTypeRegular", "stickerTypeMask", "stickerTypeCustomEmoji"] {
+                guard let r = try? await client.call(["@type": "getInstalledStickerSets", "sticker_type": ["@type": type]]) else { continue }
+                for s in r["sets"] as? [[String: Any]] ?? [] {
+                    let id = TelegramStickerSet.idString(s["id"])
+                    if !id.isEmpty { enqueue(id) }
+                }
+            }
+        }
+    }
+
+    /// A t.me/addstickers link's set, installed or not.
+    func importLink(_ name: String) { enqueue("name:" + name, force: true) }
+
+    private func enqueue(_ id: String, force: Bool = false) {
+        if !force, imported[id]?.complete == true { return }
+        guard !queue.contains(id) else { return }
+        queue.append(id)
+        if !working { Task { await work() } }
+    }
+
+    private func work() async {
+        working = true
+        defer { working = false; status = "" }
+        while !queue.isEmpty, let client, let model {
+            let id = queue.removeFirst()
+            let request: [String: Any] = id.hasPrefix("name:")
+                ? ["@type": "searchStickerSet", "name": String(id.dropFirst(5))]
+                : ["@type": "getStickerSet", "set_id": id]
+            guard let o = try? await client.call(request), let set = TelegramStickerSet.parse(o) else {
+                status = ""
+                if id.hasPrefix("name:") { model.showFlash("Telegram has no sticker set “\(id.dropFirst(5))”.", seconds: 6) }
+                continue
+            }
+            if imported[set.id]?.complete == true {
+                if id.hasPrefix("name:") { model.showFlash("“\(set.title)” is already imported.", seconds: 5) }
+                continue
+            }
+            if let e = await importSet(set, client: client, model: model) {
+                model.showFlash("Could not import “\(set.title)” from Telegram: \(e)", seconds: 10)
+            } else {
+                model.showFlash("Imported “\(set.title)” from Telegram.", seconds: 5)
+            }
+        }
+    }
+
+    /// Converts and uploads `set` (in parts of at most 200 stickers); returns an error text or nil.
+    private func importSet(_ set: TelegramStickerSet, client: TDClient, model: AppModel) async -> String? {
+        let title = set.title.isEmpty ? set.name : set.title
+        status = "Importing “\(title)” …"
+        var converted: [Int: (StickerImageConverter.Output, String)] = [:]
+        let download: @MainActor (Int) async -> Data? = { fileId in
+            guard let f = try? await client.call(["@type": "downloadFile", "file_id": fileId, "priority": 1,
+                                                  "offset": 0, "limit": 0, "synchronous": true]),
+                  let path = (f["local"] as? [String: Any])?["path"] as? String, !path.isEmpty else { return nil }
+            return try? Data(contentsOf: URL(fileURLWithPath: path))
+        }
         var done = 0
-        var total = 0
-        var phase = ""
-    }
-
-    func loadTelegramBotToken() -> String { (try? TelegramBotTokenStore.load()) ?? "" }
-
-    func saveTelegramBotToken(_ token: String) {
-        do { try TelegramBotTokenStore.save(token) } catch {
-            showFlash("Could not save the Telegram bot token: \(error.localizedDescription)", seconds: 8)
-        }
-    }
-
-    /// Imports set `name`; returns an error text, or nil once the pack is installed.
-    func importTelegramStickers(name: String, token: String,
-                                progress: @escaping @MainActor (TelegramImportProgress) -> Void) async -> String? {
-        let api = TelegramBotAPI(token: token)
-        var p = TelegramImportProgress(phase: "Reading the sticker set …")
-        progress(p)
-        let set: TelegramStickerSet
-        switch await api.stickerSet(name) {
-        case .success(let s): set = s
-        case .failure(let e): return e.text
-        }
-        let stickers = Array(set.stickers.prefix(StickerRules.maxStickers))
-        guard !stickers.isEmpty else { return "This sticker set has no stickers." }
-        p.total = stickers.count
-        p.phase = "Converting stickers …"
-        progress(p)
-
-        // A few at a time: each is a download and a conversion.
-        var converted = [Int: (Data, Bool, String)]()
-        var skipped = 0
+        // Four at a time: Lottie and video conversions keep a core busy each.
         await withTaskGroup(of: (Int, StickerImageConverter.Output?).self) { group in
             var next = 0
             func start() {
-                guard next < stickers.count else { return }
-                let i = next, s = stickers[i]
+                guard next < set.stickers.count else { return }
+                let i = next, s = set.stickers[i]
                 next += 1
-                group.addTask { (i, await Self.convertTelegramSticker(s, api: api)) }
+                group.addTask { @MainActor in
+                    let main = await download(s.fileId)
+                    let thumb = s.thumbnailIsStill ? await s.thumbnailFileId.asyncMap(download) ?? nil : nil
+                    let out = await Task.detached(priority: .utility) { TelegramStickerConverter.convert(s, data: main, thumbnail: thumb) }.value
+                    return (i, out)
+                }
             }
-            for _ in 0..<6 { start() }
+            for _ in 0..<4 { start() }
             for await (i, out) in group {
-                if let out { converted[i] = (out.data, out.animated, stickers[i].emoji) } else { skipped += 1 }
-                p.done += 1
-                progress(p)
+                if let out { converted[i] = (out, set.stickers[i].emoji) }
+                done += 1
+                status = "Importing “\(title)”: \(done) of \(set.stickers.count)"
                 start()
             }
         }
-        guard !converted.isEmpty else { return "None of the stickers could be converted." }
-
-        var images: [String: Data] = [:]
-        var drafts: [StickerDraft] = []
-        for i in converted.keys.sorted() {
-            let (data, animated, emoji) = converted[i]!
-            let file = "\(drafts.count).png"
-            images[file] = data
-            let e = emoji.trimmingCharacters(in: .whitespaces)
-            drafts.append(StickerDraft(file: file, emoji: e.isEmpty ? "🙂" : String(e.prefix(1)), animated: animated))
+        let order = converted.keys.sorted()
+        guard !order.isEmpty else { return "none of its stickers could be converted" }
+        let parts = StickerPackSplit.parts(count: order.count)
+        var record = imported[set.id] ?? Record(title: title)
+        record.parts = parts.count
+        for (p, range) in parts.enumerated() where p >= record.packs.count {
+            var images: [String: Data] = [:]
+            var drafts: [StickerDraft] = []
+            for i in order[range] {
+                let (out, emoji) = converted[i]!
+                let file = "\(drafts.count).png"
+                images[file] = out.data
+                let e = emoji.trimmingCharacters(in: .whitespaces)
+                drafts.append(StickerDraft(file: file, emoji: e.isEmpty ? "🙂" : String(e.prefix(1)), animated: out.animated))
+            }
+            status = parts.count > 1 ? "Uploading “\(title)” (\(p + 1) of \(parts.count)) to Signal …" : "Uploading “\(title)” to Signal …"
+            let manifest = StickerManifest(title: StickerPackSplit.title(title, part: p, of: parts.count), author: "Telegram",
+                                           stickers: drafts)
+            switch await model.uploadStickerPack(manifest, images: images) {
+            case .failure(let e): return e.text
+            case .success(let link):
+                if let e = await model.addStickerPack(link, quiet: true) { return e }
+                record.packs.append(link.uri)
+                imported[set.id] = record
+                saveRecords()
+            }
         }
-        let title = String((set.title.isEmpty ? set.name : set.title).prefix(StickerRules.maxTitleLength))
-        let manifest = StickerManifest(title: title, author: "Telegram", stickers: drafts)
-        p.phase = "Uploading to Signal …"
-        progress(p)
-        switch await uploadStickerPack(manifest, images: images) {
-        case .failure(let e): return e.text
-        case .success(let link):
-            if let e = await addStickerPack(link) { return e }
-            if skipped > 0 { showFlash("Sticker pack imported; \(skipped) sticker\(skipped == 1 ? "" : "s") could not be converted.", seconds: 8) }
-            return nil
-        }
+        return nil
     }
 
-    /// Downloads and converts one sticker; nil if that fails.
-    nonisolated private static func convertTelegramSticker(_ s: TelegramStickerSet.Sticker, api: TelegramBotAPI) async -> StickerImageConverter.Output? {
-        switch s.kind {
-        case .still:
-            guard let data = await api.download(s.fileId) else { return nil }
-            return try? StickerImageConverter.convert(data)
-        case .video:
-            if let data = await api.download(s.fileId), let apng = await VideoSticker.animatedPNG(fromWebM: data),
-               let out = try? StickerImageConverter.convert(apng) {
-                return out
-            }
-            fallthrough
-        case .animated:
-            guard let id = s.thumbnailId, let data = await api.download(id) else { return nil }
-            return try? StickerImageConverter.convert(data)
-        }
+    // MARK: Records
+
+    private static var recordsURL: URL { AppPaths.dataDir.appendingPathComponent("telegram-stickers.json") }
+
+    private static func loadRecords() -> [String: Record] {
+        guard let d = try? Data(contentsOf: recordsURL) else { return [:] }
+        return (try? JSONDecoder().decode([String: Record].self, from: d)) ?? [:]
+    }
+
+    private func saveRecords() {
+        if let d = try? JSONEncoder().encode(imported) { try? d.write(to: Self.recordsURL, options: .atomic) }
     }
 }
 
-/// The few Telegram Bot API calls the import needs.
-struct TelegramBotAPI: Sendable {
-    let token: String
-
-    private func url(_ method: String, _ query: [URLQueryItem]) -> URL? {
-        var c = URLComponents(string: "https://api.telegram.org")!
-        c.path = "/bot\(token)/\(method)"
-        c.queryItems = query
-        return c.url
+private extension Optional {
+    func asyncMap<T>(_ f: (Wrapped) async -> T) async -> T? {
+        guard let v = self else { return nil }
+        return await f(v)
     }
+}
 
-    func stickerSet(_ name: String) async -> Result<TelegramStickerSet, TelegramAPIError> {
-        guard let u = url("getStickerSet", [URLQueryItem(name: "name", value: name)]) else {
-            return .failure(TelegramAPIError(text: "The bot token is not valid."))
+/// One Telegram sticker in Signal's format (off the main thread).
+enum TelegramStickerConverter {
+    static func convert(_ s: TelegramStickerSet.Sticker, data: Data?, thumbnail: Data?) -> StickerImageConverter.Output? {
+        switch s.format {
+        case .webp:
+            if let data, let out = try? StickerImageConverter.convert(data) { return out }
+        case .tgs:
+            if let data, let json = Gzip.decompress(data) {
+                if let r = RLottie.render(json: json), let out = try? StickerImageConverter.convert(images: r.images, delays: r.delays) {
+                    return out
+                }
+                // Too big as an animation: its middle frame.
+                if let r = RLottie.render(json: json, still: true), let out = try? StickerImageConverter.convert(images: r.images) {
+                    return out
+                }
+            }
+        case .webm:
+            if let data {
+                if let apng = VideoSticker.animatedPNG(fromWebM: data), let out = try? StickerImageConverter.convert(apng) { return out }
+                if let still = VideoSticker.animatedPNG(fromWebM: data, still: true), let out = try? StickerImageConverter.convert(still) {
+                    return out
+                }
+            }
         }
-        do {
-            let (data, _) = try await URLSession.shared.data(from: u)
-            return TelegramStickerSet.parse(data)
-        } catch {
-            return .failure(TelegramAPIError(text: "Could not reach Telegram: \(error.localizedDescription)"))
-        }
-    }
-
-    /// A file's bytes (at most 20 MB, the Bot API's limit), or nil.
-    func download(_ fileId: String) async -> Data? {
-        guard let u = url("getFile", [URLQueryItem(name: "file_id", value: fileId)]),
-              let (meta, _) = try? await URLSession.shared.data(from: u),
-              let path = TelegramStickerSet.filePath(meta) else { return nil }
-        var c = URLComponents(string: "https://api.telegram.org")!
-        c.path = "/file/bot\(token)/\(path)"
-        guard let f = c.url, let (data, response) = try? await URLSession.shared.data(from: f),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return data
+        if let thumbnail { return try? StickerImageConverter.convert(thumbnail) }
+        return nil
     }
 }
 
@@ -143,7 +410,7 @@ enum VideoSticker {
     static let ffmpeg: String? = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
         .first { FileManager.default.isExecutableFile(atPath: $0) }
 
-    static func animatedPNG(fromWebM data: Data) async -> Data? {
+    static func animatedPNG(fromWebM data: Data, still: Bool = false) -> Data? {
         guard let ffmpeg else { return nil }
         let dir = AppPaths.tempDir.appendingPathComponent("tgsticker-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -155,16 +422,14 @@ enum VideoSticker {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: ffmpeg)
         // libvpx-vp9 keeps the transparency of the video; 12 frames a second keeps the PNG small.
-        p.arguments = ["-v", "error", "-y", "-c:v", "libvpx-vp9", "-i", input.path, "-t", "2.9",
-                       "-vf", "fps=12,scale=512:512:force_original_aspect_ratio=decrease",
-                       "-plays", "0", "-f", "apng", output.path]
+        let scale = "scale=512:512:force_original_aspect_ratio=decrease"
+        p.arguments = ["-v", "error", "-y", "-c:v", "libvpx-vp9", "-i", input.path]
+            + (still ? ["-vf", scale, "-frames:v", "1", "-f", "apng", output.path]
+                     : ["-t", "2.9", "-vf", "fps=12," + scale, "-plays", "0", "-f", "apng", output.path])
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        return await withCheckedContinuation { cont in
-            p.terminationHandler = { proc in
-                cont.resume(returning: proc.terminationStatus == 0 ? try? Data(contentsOf: output) : nil)
-            }
-            do { try p.run() } catch { p.terminationHandler = nil; cont.resume(returning: nil) }
-        }
+        do { try p.run() } catch { return nil }
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? try? Data(contentsOf: output) : nil
     }
 }

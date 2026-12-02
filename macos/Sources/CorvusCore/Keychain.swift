@@ -117,19 +117,23 @@ public enum GiphyApiKeyStore {
     }
 }
 
-/// The token of the Telegram bot whose Bot API reads sticker sets for "Import from Telegram".
-public enum TelegramBotTokenStore {
-    static let service = "corvus"
-    static let account = "telegram-bot-token"
+/// Telegram sticker import: the app credentials from my.telegram.org (api_id and api_hash, which every
+/// Telegram client needs) and the key of TDLib's local database.
+public enum TelegramKeychain {
+    static let service = "corvus-telegram"
 
-    public static func load() throws -> String {
-        (try Keychain.load(service: service, account: account) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    public static func load(_ account: String) -> String {
+        ((try? Keychain.load(service: service, account: account)) ?? nil ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// An empty token removes the entry.
-    public static func save(_ token: String) throws {
-        let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty { try Keychain.clear(service: service, account: account) }
-        else { try Keychain.save(service: service, account: account, secret: t) }
+    /// An empty value removes the entry.
+    public static func save(_ account: String, _ value: String) throws {
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if v.isEmpty { try Keychain.clear(service: service, account: account) }
+        else { try Keychain.save(service: service, account: account, secret: v) }
     }
+
+    public static let apiId = "api-id"
+    public static let apiHash = "api-hash"
+    public static let databaseKey = "database-key"
 }

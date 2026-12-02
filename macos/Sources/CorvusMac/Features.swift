@@ -87,10 +87,10 @@ extension AppModel {
     }
 
     /// Installs a pack from a signal.art link; returns an error message on failure.
-    func addStickerPack(_ link: StickerPackLink) async -> String? {
+    func addStickerPack(_ link: StickerPackLink, quiet: Bool = false) async -> String? {
         do {
             try await cli.call("addStickerPack", ["uri": link.uri])
-            showFlash("Sticker pack added.", seconds: 5)
+            if !quiet { showFlash("Sticker pack added.", seconds: 5) }
             loadStickerPacks()
             return nil
         } catch {

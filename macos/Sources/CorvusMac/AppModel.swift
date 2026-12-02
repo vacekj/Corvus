@@ -171,6 +171,8 @@ final class AppModel {
     var forwardMessageId: String?              // message to forward (in the current conversation)
     var messageInfoId: String?                 // message whose info sheet is shown (in the current conversation)
     var galleryShown = false
+    /// Telegram sticker packs copied into Signal (Settings → Telegram).
+    @ObservationIgnored lazy var telegram = TelegramStickerSync(model: self)
     /// The gallery stepped aside for the media viewer and comes back when the viewer closes.
     @ObservationIgnored var galleryAfterViewer = false
     var importProgress: ImportProgress?        // Signal Desktop import sheet
@@ -572,6 +574,7 @@ final class AppModel {
         loadContactsAndGroups()
         subscribeCallEvents()
         loadStickerPacks()
+        telegram.startIfConnected()
     }
 
     private func showCliProblem(_ title: String, _ r: CliResult) async {

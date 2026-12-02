@@ -35,20 +35,37 @@ final class StickerSearchTests: XCTestCase {
         XCTAssertNil(TelegramStickerLink.name("https://signal.art/addstickers/#pack_id=1"))
     }
 
-    func testTelegramSetParsing() throws {
-        let json = """
-        {"ok":true,"result":{"name":"Cats","title":"Cats!","sticker_type":"regular","stickers":[
-          {"file_id":"A","emoji":"😺","is_animated":false,"is_video":false},
-          {"file_id":"B","emoji":"❤️","is_animated":true,"is_video":false,"thumbnail":{"file_id":"BT"}},
-          {"file_id":"C","emoji":"👍","is_animated":false,"is_video":true}]}}
-        """
-        let set = try TelegramStickerSet.parse(Data(json.utf8)).get()
-        XCTAssertEqual(set.title, "Cats!")
-        XCTAssertEqual(set.stickers.map(\.kind), [.still, .animated, .video])
-        XCTAssertEqual(set.stickers[1].thumbnailId, "BT")
-        let bad = TelegramStickerSet.parse(Data(#"{"ok":false,"description":"Bad Request: STICKERSET_INVALID"}"#.utf8))
-        XCTAssertEqual(bad, .failure(TelegramAPIError(text: "Telegram: Bad Request: STICKERSET_INVALID")))
-        XCTAssertEqual(TelegramStickerSet.filePath(Data(#"{"ok":true,"result":{"file_path":"stickers/file_1.webp"}}"#.utf8)),
-                       "stickers/file_1.webp")
+    func testTelegramSetParsing() {
+        let o: [String: Any] = ["@type": "stickerSet", "id": "123456789012", "title": "Cats!", "name": "Cats", "stickers": [
+            ["emoji": "😺", "format": ["@type": "stickerFormatWebp"], "sticker": ["id": 11]],
+            ["emoji": "❤️", "format": ["@type": "stickerFormatTgs"], "sticker": ["id": 12],
+             "thumbnail": ["format": ["@type": "thumbnailFormatWebp"], "file": ["id": 13]]],
+            ["emoji": "👍", "format": ["@type": "stickerFormatWebm"], "sticker": ["id": 14],
+             "thumbnail": ["format": ["@type": "thumbnailFormatTgs"], "file": ["id": 15]]],
+        ]]
+        let set = TelegramStickerSet.parse(o)!
+        XCTAssertEqual(set.id, "123456789012")
+        XCTAssertEqual(set.stickers.map(\.format), [.webp, .tgs, .webm])
+        XCTAssertEqual(set.stickers[1].thumbnailFileId, 13)
+        XCTAssertTrue(set.stickers[1].thumbnailIsStill)
+        XCTAssertFalse(set.stickers[2].thumbnailIsStill)
+        XCTAssertNil(TelegramStickerSet.parse(["@type": "error"]))
+    }
+
+    func testSplitting() {
+        XCTAssertEqual(StickerPackSplit.parts(count: 120), [0..<120])
+        XCTAssertEqual(StickerPackSplit.parts(count: 200), [0..<200])
+        XCTAssertEqual(StickerPackSplit.parts(count: 201), [0..<101, 101..<201])
+        XCTAssertEqual(StickerPackSplit.parts(count: 599).map(\.count), [200, 200, 199])
+        XCTAssertEqual(StickerPackSplit.title("Cats", part: 0, of: 1), "Cats")
+        XCTAssertEqual(StickerPackSplit.title("Cats", part: 1, of: 3), "Cats (2/3)")
+        XCTAssertEqual(StickerPackSplit.title(String(repeating: "x", count: 50), part: 0, of: 2).count, 40)
+    }
+
+    func testGzip() {
+        // gzip -c of "hello lottie" (with the file name field set)
+        let gz = Data(base64Encoded: "H4sICAAAAAAA/2EAy0jNyclXyMkvKclMBQDlZuSZDAAAAA==")!
+        XCTAssertEqual(Gzip.decompress(gz).map { String(decoding: $0, as: UTF8.self) }, "hello lottie")
+        XCTAssertNil(Gzip.decompress(Data("plain".utf8)))
     }
 }

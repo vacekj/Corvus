@@ -176,16 +176,47 @@ enum DebugHooks {
                 write(w, a[0])
                 w.orderOut(nil)
             }
-        case "telegram-import":
-            // telegram-import <set name> <file with a bot token>: logs the outcome
+        case "telegram-convert":
+            // telegram-convert <webp|tgs|webm> <input file> <output png>: one Telegram sticker in Signal's format
             let a = arg.split(separator: " ").map(String.init)
-            guard a.count == 2, let token = try? String(contentsOfFile: a[1], encoding: .utf8) else { break }
-            Task {
-                let e = await model.importTelegramStickers(name: a[0], token: token.trimmingCharacters(in: .whitespacesAndNewlines)) { p in
-                    if p.done == p.total || p.done == 0 { FileHandle.standardError.write(Data("debug: import \(p.phase) \(p.done)/\(p.total)\n".utf8)) }
-                }
-                FileHandle.standardError.write(Data("debug: telegram-import result: \(e ?? "ok")\n".utf8))
+            guard a.count == 3, let data = FileManager.default.contents(atPath: a[1]) else { break }
+            let format: TelegramStickerSet.Format = a[0] == "tgs" ? .tgs : a[0] == "webm" ? .webm : .webp
+            let s = TelegramStickerSet.Sticker(fileId: 0, emoji: "🙂", format: format, thumbnailFileId: nil, thumbnailIsStill: false)
+            Task.detached {
+                let t = CACurrentMediaTime()
+                let out = TelegramStickerConverter.convert(s, data: data, thumbnail: nil)
+                try? out?.data.write(to: URL(fileURLWithPath: a[2]))
+                FileHandle.standardError.write(Data(String(format: "debug: telegram-convert %@ animated=%@ bytes=%d ms=%.0f\n", a[0],
+                    out.map { $0.animated ? "yes" : "no" } ?? "failed", out?.data.count ?? 0, (CACurrentMediaTime() - t) * 1000).utf8))
             }
+        case "telegram-connect":
+            // telegram-connect <api_id> <api_hash>: signs in with credentials kept in memory (states go to the log)
+            let a = arg.split(separator: " ").map(String.init)
+            guard a.count == 2 else { break }
+            TelegramStickerSync.debugCredentials = [:]
+            model.telegram.connect(apiId: a[0], apiHash: a[1])
+            Task {
+                var last = ""
+                for _ in 0..<40 {
+                    let now = "\(model.telegram.login)"
+                    if now != last { FileHandle.standardError.write(Data("debug: telegram login \(now.prefix(80))\n".utf8)); last = now }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+            }
+        case "telegram-settings":
+            // telegram-settings <png>: Settings → Telegram as it is now
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
+            w.alphaValue = 0
+            w.contentView = NSHostingView(rootView: TelegramSettings().environment(model).font(TypeScale.body))
+            w.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                write(w, arg)
+                w.orderOut(nil)
+            }
+        case "telegram-libs":
+            // telegram-libs: whether TDLib and rlottie load
+            let v = TDJSON.shared?.execute(["@type": "getOption", "name": "version"])?["value"] as? String ?? "missing"
+            FileHandle.standardError.write(Data("debug: tdlib=\(v) rlottie=\(RLottie.available)\n".utf8))
         case "reaction-bar":
             // reaction-bar <png>: the context menu's reaction bar, with 👍 as the own reaction
             try? MessageContextMenu.barPNG(mine: "👍")?.write(to: URL(fileURLWithPath: arg))

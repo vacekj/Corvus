@@ -96,6 +96,17 @@ cargo build --release --locked --manifest-path "$REPO_DIR/tools/signal-desktop-i
 cp "$REPO_DIR/tools/signal-desktop-import/target/release/corvus-signal-import" "$APP/Contents/Helpers/"
 codesign --force --sign "$SIGN_ID" --timestamp=none "$APP/Contents/Helpers/corvus-signal-import"
 
+# Telegram sticker import: TDLib and rlottie (scripts/fetch-telegram-libs.sh), loaded when needed.
+echo "==> Telegram libraries"
+"$MACOS_DIR/scripts/fetch-telegram-libs.sh"
+mkdir -p "$APP/Contents/Frameworks"
+for lib in libtdjson.1.8.71.dylib libssl.1.1.dylib libcrypto.1.1.dylib librlottie.0.dylib; do
+    cp "$MACOS_DIR/.build/vendor/lib/$lib" "$APP/Contents/Frameworks/"
+    chmod u+w "$APP/Contents/Frameworks/$lib"
+    install_name_tool -id "@rpath/$lib" "$APP/Contents/Frameworks/$lib" 2>/dev/null
+    codesign --force --sign "$SIGN_ID" --timestamp=none "$APP/Contents/Frameworks/$lib"
+done
+
 echo "==> Signing ($SIGN_ID)"
 codesign --force --options runtime --sign "$SIGN_ID" --timestamp=none "$APP/Contents/MacOS/signal-call-tunnel"
 codesign --force --options runtime --sign "$SIGN_ID" --timestamp=none --identifier io.github.corvus.agent "$APP/Contents/MacOS/corvus-agent"

@@ -118,7 +118,7 @@ public enum StickerImageError: Error, LocalizedError, Equatable {
 /// 300 KB. Pictures are scaled to fit with a transparent margin. When the PNG is too large, its colours are
 /// reduced step by step (and animations lose every other frame) until it fits.
 public enum StickerImageConverter {
-    public struct Output: Equatable {
+    public struct Output: Equatable, Sendable {
         public var data: Data
         public var animated: Bool
     }
@@ -127,9 +127,6 @@ public enum StickerImageConverter {
         var image: CGImage
         var delay: Double
     }
-
-    /// (content scale, bits per channel), tried in order until the PNG is small enough.
-    static let attempts: [(CGFloat, Int)] = [(1, 8), (1, 6), (1, 5), (1, 4), (1, 3), (0.8, 3), (0.8, 2), (0.6, 2)]
 
     public static func convert(_ input: Data, maxBytes: Int = StickerRules.maxBytes) throws -> Output {
         guard let src = CGImageSourceCreateWithData(input as CFData, nil), CGImageSourceGetCount(src) > 0 else {
@@ -141,6 +138,16 @@ public enum StickerImageConverter {
             guard let img = CGImageSourceCreateImageAtIndex(src, i, nil) else { continue }
             frames.append(Frame(image: img, delay: count > 1 ? delay(src, i) : 0))
         }
+        return try convert(frames: frames, maxBytes: maxBytes)
+    }
+
+    /// Already decoded pictures (with their durations in seconds when animated), e.g. a rendered animation.
+    public static func convert(images: [CGImage], delays: [Double] = [], maxBytes: Int = StickerRules.maxBytes) throws -> Output {
+        let frames = images.enumerated().map { i, img in Frame(image: img, delay: i < delays.count ? delays[i] : 0.1) }
+        return try convert(frames: frames, maxBytes: maxBytes)
+    }
+
+    static func convert(frames: [Frame], maxBytes: Int) throws -> Output {
         guard !frames.isEmpty else { throw StickerImageError.unreadable }
         let animated = frames.count > 1
         if animated {
@@ -149,27 +156,58 @@ public enum StickerImageConverter {
         }
         var last = 0
         var canvases: [CGFloat: [Frame]] = [:]
-        // Full colour first, then fewer bits per channel; animations also drop every other frame. As a last
-        // resort the picture gets a wider transparent margin inside the 512×512 canvas.
-        for (scale, bits) in attempts {
-            if canvases[scale] == nil {
-                canvases[scale] = try frames.map { f -> Frame in
-                    guard let c = render(f.image, scale: scale) else { throw StickerImageError.unreadable }
-                    return Frame(image: c, delay: f.delay)
-                }
+        func canvas(_ scale: CGFloat) throws -> [Frame] {
+            if let c = canvases[scale] { return c }
+            let c = try frames.map { f -> Frame in
+                guard let r = render(f.image, scale: scale) else { throw StickerImageError.unreadable }
+                return Frame(image: r, delay: f.delay)
             }
-            let base = canvases[scale]!
-            var set = bits == 8 ? base : base.compactMap { f in quantize(f.image, bits: bits).map { Frame(image: $0, delay: f.delay) } }
-            for pass in 0..<(animated ? 3 : 1) {
-                if pass > 0 { set = halve(set) }
-                guard let data = encode(set) else { throw StickerImageError.unreadable }
-                if data.count <= maxBytes { return Output(data: data, animated: set.count > 1) }
-                last = data.count
-                if set.count <= 1 { break }
-            }
+            canvases[scale] = c
+            return c
+        }
+        func attempt(_ s: Step) throws -> Data {
+            var set = try canvas(s.scale)
+            for _ in 0..<s.halvings { set = halve(set) }
+            if s.bits < 8 { set = set.compactMap { f in quantize(f.image, bits: s.bits).map { Frame(image: $0, delay: f.delay) } } }
+            guard let data = encode(set) else { throw StickerImageError.unreadable }
+            return data
+        }
+        // Full quality first. When that is too large, the steps (fewer bits per channel, then fewer frames,
+        // then a wider margin) are tried from the first one expected to fit, as estimated from that first size:
+        // every encoding of an animation takes a while.
+        let first = try attempt(Self.steps[0])
+        if first.count <= maxBytes { return Output(data: first, animated: animated) }
+        last = first.count
+        // A still has no frames to drop: its steps are the others, and the margin ones without halving.
+        let candidates = animated ? Array(Self.steps.dropFirst())
+            : Self.steps.dropFirst().filter { $0.halvings == 0 || $0.scale < 1 }.map { Step(scale: $0.scale, bits: $0.bits, halvings: 0) }
+        let start = candidates.firstIndex { Double(first.count) * $0.factor <= Double(maxBytes) * 0.95 } ?? candidates.startIndex
+        for s in candidates[start...] {
+            let data = try attempt(s)
+            if data.count <= maxBytes { return Output(data: data, animated: animated) }
+            last = data.count
         }
         throw StickerImageError.tooLarge(bytes: last)
     }
+
+    struct Step {
+        var scale: CGFloat
+        var bits: Int
+        var halvings: Int
+        /// Rough size relative to full quality.
+        var factor: Double {
+            let b: [Int: Double] = [8: 1, 6: 0.75, 5: 0.6, 4: 0.45, 3: 0.33, 2: 0.22]
+            return (b[bits] ?? 1) * pow(0.55, Double(halvings)) * Double(scale * scale)
+        }
+    }
+
+    static let steps: [Step] = [
+        Step(scale: 1, bits: 8, halvings: 0), Step(scale: 1, bits: 6, halvings: 0), Step(scale: 1, bits: 5, halvings: 0),
+        Step(scale: 1, bits: 4, halvings: 0), Step(scale: 1, bits: 6, halvings: 1), Step(scale: 1, bits: 5, halvings: 1),
+        Step(scale: 1, bits: 4, halvings: 1), Step(scale: 1, bits: 3, halvings: 0), Step(scale: 1, bits: 3, halvings: 1),
+        Step(scale: 1, bits: 4, halvings: 2), Step(scale: 1, bits: 3, halvings: 2), Step(scale: 0.8, bits: 3, halvings: 2),
+        Step(scale: 0.8, bits: 2, halvings: 2), Step(scale: 0.6, bits: 2, halvings: 2),
+    ]
 
     /// Frame duration in seconds (GIF, APNG or WebP); browsers treat very short delays as 0.1 s.
     static func delay(_ src: CGImageSource, _ i: Int) -> Double {
