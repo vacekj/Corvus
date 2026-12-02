@@ -11,6 +11,8 @@ let usage = """
 usage: corvus-agent <command> [arguments]
   mcp                                   run as an MCP server on stdin/stdout
   chats [query] [--limit N]             chats this agent may read
+  discover [query] [--limit N]          every chat by name (not yet shared ones without content)
+  request <chat id or exact name>       ask the user to share a chat
   read <chat> [--limit N] [--before T] [--after T]
                                         messages of a chat (T: ISO date/time or ms)
   search <text> [--chat C] [--limit N]  messages containing text
@@ -103,16 +105,25 @@ func pretty(_ v: Any) -> String {
 let tools: [JSON] = [
     [
         "name": "list_chats",
-        "description": "List the Signal chats (direct and group) in Corvus that you are allowed to read, newest activity first. Each has an id usable as `chat` in the other tools.",
+        "description": "List the Signal chats (direct and group) in Corvus, newest activity first. By default only the chats shared with you, with a preview of the last message. With include_unshared, also every other chat the user has, including new groups without messages, as name, type, member count and last activity only (shared: false) and never any message content: use it to find a chat the user mentions, then request_access with its id. Each chat's id works as `chat` in the other tools.",
         "inputSchema": ["type": "object", "properties": [
             "query": ["type": "string", "description": "Filter by chat name (fuzzy, ignores case and diacritics)."],
+            "include_unshared": ["type": "boolean", "description": "Also list chats not shared with you yet (names only). Default false."],
             "limit": ["type": "integer", "description": "Maximum chats to return (default 50)."],
         ] as JSON] as JSON,
         "annotations": ["readOnlyHint": true] as JSON,
     ],
     [
+        "name": "request_access",
+        "description": "Ask the user to let you read one chat: Corvus shows them a prompt naming it. Pass the chat id from list_chats (include_unshared) or its exact name. Returns granted true or false; when several chats fit a name, the error lists them with their ids.",
+        "inputSchema": ["type": "object", "properties": [
+            "chat": ["type": "string", "description": "Chat id (preferred) or exact chat name."],
+        ] as JSON, "required": ["chat"]] as JSON,
+        "annotations": ["readOnlyHint": true] as JSON,
+    ],
+    [
         "name": "read_chat",
-        "description": "Read messages of one chat, oldest first. Returns the newest `limit` messages, or those before/after a time for paging. If the chat is not shared with you yet, Corvus asks the user, so naming a chat the user mentioned is fine.",
+        "description": "Read messages of one chat, oldest first. Returns the newest `limit` messages, or those before/after a time for paging. A chat not shared with you yet is asked for first (as request_access does). An exact name or id is used as is; a loose name matching several chats returns the candidates with their ids instead of guessing.",
         "inputSchema": ["type": "object", "properties": [
             "chat": ["type": "string", "description": "Chat id from list_chats, or the chat's name."],
             "limit": ["type": "integer", "description": "Number of messages (default 50, at most 500)."],
@@ -133,7 +144,7 @@ let tools: [JSON] = [
     ],
     [
         "name": "search_contacts",
-        "description": "Look up Signal contacts by name or phone number. Returns names, numbers and, when you may read it, the chat id.",
+        "description": "Look up Signal contacts (people, not groups) by name or phone number. Returns names, numbers and the id of their direct chat with `shared` telling whether you may read it; request_access asks for one that is not shared.",
         "inputSchema": ["type": "object", "properties": [
             "query": ["type": "string", "description": "Name or number (fuzzy). Empty lists all contacts."],
             "limit": ["type": "integer", "description": "Maximum results (default 20)."],
@@ -142,8 +153,8 @@ let tools: [JSON] = [
     ],
 ]
 
-let toolMethods = ["list_chats": "listChats", "read_chat": "readChat", "search_messages": "searchMessages",
-                   "search_contacts": "searchContacts"]
+let toolMethods = ["list_chats": "listChats", "request_access": "requestAccess", "read_chat": "readChat",
+                   "search_messages": "searchMessages", "search_contacts": "searchContacts"]
 
 func runMCP() {
     let conn = CorvusConnection()
@@ -163,7 +174,7 @@ func runMCP() {
                 "protocolVersion": p["protocolVersion"] as? String ?? "2025-06-18",
                 "capabilities": ["tools": [:] as JSON] as JSON,
                 "serverInfo": ["name": "corvus", "version": "1.0"] as JSON,
-                "instructions": "Read-only access to the user's Signal chats in the Corvus app. The user decides in Corvus which chats you may read; asking for another chat shows them a prompt. Do not quote more of private messages than the task needs.",
+                "instructions": "Read-only access to the user's Signal chats in the Corvus app. The user decides in Corvus which chats you may read. To read a chat that is not shared with you: find it with list_chats (include_unshared: true, optionally a query), then request_access with its id (the user sees a prompt), then read_chat. Do not quote more of private messages than the task needs.",
             ] as JSON])
         case "ping":
             send(["jsonrpc": "2.0", "id": id, "result": [:] as JSON])
@@ -215,6 +226,10 @@ func runCLI(_ args: [String]) -> Int32 {
     let method: String
     switch command {
     case "chats": method = "listChats"; params["query"] = rest
+    case "discover": method = "listChats"; params["query"] = rest; params["include_unshared"] = true
+    case "request":
+        guard !rest.isEmpty else { FileHandle.standardError.write(Data((usage + "\n").utf8)); return 2 }
+        method = "requestAccess"; params["chat"] = rest
     case "read":
         guard !rest.isEmpty else { FileHandle.standardError.write(Data((usage + "\n").utf8)); return 2 }
         method = "readChat"; params["chat"] = rest

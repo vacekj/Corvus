@@ -92,7 +92,17 @@ extension AppModel {
                     "chats": q.listChats(limit: 10_000).count, "contacts": q.grant.contacts] as JSON
         case "listChats":
             return try query(client).listChats(query: jsonString(p["query"]), limit: limit ?? 50,
-                                                includeArchived: p["includeArchived"].map(jsonBool) ?? true)
+                                                includeArchived: p["includeArchived"].map(jsonBool) ?? true,
+                                                includeUnshared: (p["include_unshared"] ?? p["includeUnshared"]).map(jsonBool) ?? false)
+        case "requestAccess":
+            // The approval prompt for one chat (by id, or an exact name); answers whether it may be read now.
+            let key: String
+            do { key = try await agentChat(session, jsonString(p["chat"])) } catch let e as AgentError where e.code == "denied" {
+                return ["granted": false, "message": e.message] as JSON
+            }
+            let q = try query(client)
+            let c = chats.convs[key] ?? Conversation(key: key, isGroup: key.hasPrefix("g:"))
+            return ["granted": true, "chat": key, "name": q.chatTitle(c)] as JSON
         case "readChat":
             let key = try await agentChat(session, jsonString(p["chat"]))
             return try query(client).readChat(key, limit: limit ?? 50, before: AgentQuery.parseTime(p["before"]),
@@ -117,13 +127,17 @@ extension AppModel {
         switch try query(client).resolveChat(name) {
         case .allowed(let key): return key
         case .ambiguous(let names):
-            throw AgentError("ambiguous", "Several chats match: \(names.joined(separator: ", ")). Use the chat id from list_chats.")
+            throw AgentError("ambiguous", "Several chats match: \(names.joined(separator: "; ")). Pass one of these ids as `chat`.")
         case .none: throw AgentError.notFound
         case .needsPermission(let key):
             let denied = AgentError("denied", "The user did not allow \(client.name) to read that chat.")
             if session.deniedChats.contains(key) { throw denied }
-            let title = try query(client).chatTitle(chats.convs[key] ?? Conversation(key: key))
-            let ok = await agentPrompts.run { await self.askChatAccess(client, title: title) }
+            let title = try query(client).chatTitle(chats.convs[key] ?? Conversation(key: key, isGroup: key.hasPrefix("g:")))
+            // A request that waited behind another prompt may find the chat allowed by then.
+            let ok = await agentPrompts.run {
+                if self.agentAccess.grant(client.id)?.allows(key) == true { return true }
+                return await self.askChatAccess(client, title: title)
+            }
             guard ok, var g = agentAccess.grant(client.id) else {
                 session.deniedChats.insert(key)
                 throw denied

@@ -86,9 +86,63 @@ final class AgentAccessTests: XCTestCase {
         let found = try q.searchContacts("dvorak")
         XCTAssertEqual(found.map { jsonString($0["name"]) }, ["Karel Dvořák"])
         XCTAssertEqual(jsonString(found.first?["chatId"]), jan)
-        XCTAssertNil(try q.searchContacts("eva").first?["chatId"]) // exists, but its chat is not shared
+        let eva = try q.searchContacts("eva").first
+        XCTAssertEqual(jsonString(eva?["chatId"]), self.eva) // its id, to ask for it
+        XCTAssertEqual(eva?["shared"] as? Bool, false)
         let noContacts = fixture(AgentGrant(id: "t", name: "T", chats: [jan], contacts: false))
         XCTAssertThrowsError(try noContacts.searchContacts("jan"))
+    }
+
+    /// The groups of the case that started this: a new group without messages yet, another whose name
+    /// contains the same words, and two groups of one name.
+    private func discoveryFixture(_ grant: AgentGrant) -> AgentQuery {
+        var q = fixture(grant)
+        let newGroup = "g:bmV3", similar = "g:c2ltaWxhcg==", twinA = "g:dHdpbkE=", twinB = "g:dHdpbkI="
+        var s = Conversation(key: similar, title: "josef-ryley-will-max", isGroup: true)
+        s.msgs = [msg(4_000, "private plans", from: eva)]
+        var a = Conversation(key: twinA, title: "Team", isGroup: true)
+        a.msgs = [msg(3_100, "a", from: eva)]
+        var b = Conversation(key: twinB, title: "Team", isGroup: true)
+        b.msgs = [msg(3_200, "b", from: jan)]
+        q.state.convs[similar] = s
+        q.state.convs[twinA] = a
+        q.state.convs[twinB] = b
+        var g = GroupInfo()
+        g.id = "bmV3"
+        g.name = "josef-will-max"
+        g.members = [GroupMember(number: me), GroupMember(number: jan), GroupMember(number: eva)]
+        q.roster.groups[newGroup] = g // only in the roster: created, nothing written yet
+        return q
+    }
+
+    func testDiscoverUnsharedWithoutContent() {
+        let q = discoveryFixture(AgentGrant(id: "t", name: "T", chats: [jan]))
+        XCTAssertEqual(q.listChats().map { jsonString($0["id"]) }, [jan]) // still only the shared ones
+        let all = q.listChats(limit: 100, includeUnshared: true)
+        let byId = Dictionary(all.map { (jsonString($0["id"]), $0) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(byId[jan]?["shared"] as? Bool, true)
+        XCTAssertNotNil(byId[jan]?["lastMessage"]) // a shared chat keeps its preview
+        let similar = byId["g:c2ltaWxhcg=="]!
+        XCTAssertEqual(similar["shared"] as? Bool, false)
+        XCTAssertEqual(jsonString(similar["name"]), "josef-ryley-will-max")
+        XCTAssertNotNil(similar["lastActivityAt"])
+        for key in ["lastMessage", "lastFrom", "messages", "unread"] { XCTAssertNil(similar[key], key) } // no content
+        let fresh = byId["g:bmV3"]!
+        XCTAssertEqual(jsonString(fresh["name"]), "josef-will-max")
+        XCTAssertEqual(fresh["members"] as? Int, 3)
+        XCTAssertEqual(q.listChats(query: "josef", includeUnshared: true).count, 2)
+    }
+
+    func testExactNameWinsAndCandidatesInsteadOfGuesses() {
+        let q = discoveryFixture(AgentGrant(id: "t", name: "T", chats: [jan]))
+        XCTAssertEqual(q.resolveChat("josef-will-max"), .needsPermission("g:bmV3")) // not the longer name
+        XCTAssertEqual(q.resolveChat("JOSEF-RYLEY-WILL-MAX"), .needsPermission("g:c2ltaWxhcg=="))
+        XCTAssertEqual(q.resolveChat("g:bmV3"), .needsPermission("g:bmV3"))
+        guard case .ambiguous(let twins) = q.resolveChat("team") else { return XCTFail("two groups named Team") }
+        XCTAssertEqual(twins, ["Team (g:dHdpbkI=, not shared)", "Team (g:dHdpbkE=, not shared)"]) // newest first
+        guard case .ambiguous(let words) = q.resolveChat("josef max") else { return XCTFail("two groups fit") }
+        XCTAssertEqual(words.count, 2)
+        XCTAssertEqual(q.resolveChat("kocour"), .none)
     }
 
     func testSettingsRoundTrip() {

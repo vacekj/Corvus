@@ -69,7 +69,7 @@ public struct AgentError: Error, Equatable {
         self.message = message
     }
 
-    public static let notFound = AgentError("not_found", "No chat you may read matches that.")
+    public static let notFound = AgentError("not_found", "No chat matches that. list_chats with include_unshared lists every chat by name.")
     public static let contactsDenied = AgentError("denied", "Corvus does not let this agent look up contacts.")
 }
 
@@ -109,8 +109,24 @@ public struct AgentQuery {
     }
 
     public func chatTitle(_ c: Conversation) -> String {
-        if c.isGroup { return c.title.isEmpty ? "Group" : c.title }
+        if c.isGroup {
+            if !c.title.isEmpty { return c.title }
+            if let n = roster.groups[c.key]?.name, !n.isEmpty { return n }
+            return "Group"
+        }
         return personName(c.key)
+    }
+
+    /// Every chat the user has: with messages, or a group they are in (a new group has none yet). The ones
+    /// the agent may not read can only be listed by name and asked for.
+    var knownChats: [Conversation] {
+        var out = state.convs.values.filter { c in
+            !c.msgs.isEmpty || grant.allows(c.key) || (c.isGroup && roster.groups[c.key]?.isMember == true)
+        }
+        for (key, g) in roster.groups where g.isMember && !g.isTerminated && state.convs[key] == nil {
+            out.append(Conversation(key: key, title: g.name, isGroup: true))
+        }
+        return out
     }
 
     // MARK: Chats
@@ -119,8 +135,10 @@ public struct AgentQuery {
         state.convs.values.filter { grant.allows($0.key) && (!$0.msgs.isEmpty || grant.chats.contains($0.key)) }
     }
 
-    public func listChats(query: String = "", limit: Int = 50, includeArchived: Bool = true) -> [JSON] {
-        var list = visibleChats.filter { includeArchived || !$0.archived }
+    /// The chats the agent may read; with `includeUnshared` also the others, as name, type, members and last
+    /// activity only (`shared: false`), so that the agent can ask for one by id.
+    public func listChats(query: String = "", limit: Int = 50, includeArchived: Bool = true, includeUnshared: Bool = false) -> [JSON] {
+        var list = (includeUnshared ? knownChats : visibleChats).filter { includeArchived || !$0.archived }
         let q = query.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
             let scored = list.compactMap { c in FuzzyMatch.score(q, chatTitle(c)).map { (c, $0) } }
@@ -128,7 +146,22 @@ public struct AgentQuery {
         } else {
             list.sort { $0.lastTs > $1.lastTs }
         }
-        return list.prefix(max(1, limit)).map(chatSummary)
+        return list.prefix(max(1, limit)).map { c in
+            guard includeUnshared else { return chatSummary(c) }
+            guard grant.allows(c.key) else { return unsharedSummary(c) }
+            var o = chatSummary(c)
+            o["shared"] = true
+            return o
+        }
+    }
+
+    /// A chat the agent may not read: nothing of its messages.
+    func unsharedSummary(_ c: Conversation) -> JSON {
+        var o: JSON = ["id": c.key, "name": chatTitle(c), "type": c.isGroup ? "group" : "direct", "shared": false]
+        if c.lastTs > 0 { o["lastActivityAt"] = Self.iso(c.lastTs) }
+        if c.archived { o["archived"] = true }
+        if c.isGroup, let g = roster.groups[c.key] { o["members"] = g.members.count }
+        return o
     }
 
     func chatSummary(_ c: Conversation) -> JSON {
@@ -145,25 +178,40 @@ public struct AgentQuery {
         return o
     }
 
-    /// A chat by id or name. Names match like ⌘K does; a clearly best match wins.
+    /// A chat by id or name. An exact name (ignoring case and diacritics) wins; otherwise names match like
+    /// ⌘K does and a clearly best match wins. When several chats fit, their names and ids come back to choose
+    /// from (`ambiguous`), never a guess.
     public func resolveChat(_ s: String) -> AgentChatMatch {
         let s = s.trimmingCharacters(in: .whitespaces)
         guard !s.isEmpty else { return .none }
-        let exact = state.convs[s] != nil ? s : (state.convs[state.resolveKey(s)] != nil ? state.resolveKey(s) : nil)
+        let known = knownChats
+        let byKey = Dictionary(known.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let exact = byKey[s] != nil ? s : (byKey[state.resolveKey(s)] != nil ? state.resolveKey(s) : nil)
         if let k = exact { return grant.allows(k) ? .allowed(k) : .needsPermission(k) }
-        let scored = state.convs.values.compactMap { c -> (Conversation, Int)? in
-            guard !c.msgs.isEmpty || grant.allows(c.key) else { return nil }
-            return Self.nameScore(s, chatTitle(c)).map { (c, $0) }
+        let folded = Self.fold(s)
+        let sameName = known.filter { Self.fold(chatTitle($0)) == folded }.sorted { $0.lastTs > $1.lastTs }
+        if sameName.count == 1 { return grant.allows(sameName[0].key) ? .allowed(sameName[0].key) : .needsPermission(sameName[0].key) }
+        if sameName.count > 1 {
+            // Direct chats of one name are one person under two keys (number and UUID): the chat used last.
+            if sameName.allSatisfy({ !$0.isGroup }) {
+                return grant.allows(sameName[0].key) ? .allowed(sameName[0].key) : .needsPermission(sameName[0].key)
+            }
+            return .ambiguous(sameName.prefix(8).map(candidate))
+        }
+        let scored = known.compactMap { c -> (Conversation, Int)? in
+            Self.nameScore(s, chatTitle(c)).map { (c, $0) }
         }.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.lastTs > $1.0.lastTs }
-        // Allowed chats first: names of other chats never reach the agent, only a permission request.
         let allowed = scored.filter { grant.allows($0.0.key) }
-        // A name match of an allowed chat wins; a loose one only when no other chat has that name.
         if let best = pick(allowed, min: 600) { return .allowed(best.key) }
-        if allowed.count > 1, allowed[0].1 >= 600 { return .ambiguous(allowed.prefix(5).map { "\(chatTitle($0.0)) (\($0.0.key))" }) }
-        if let best = pick(scored.filter { !grant.allows($0.0.key) }, min: 600) { return .needsPermission(best.key) }
-        if let best = pick(allowed, min: 0) { return .allowed(best.key) }
-        if allowed.count > 1 { return .ambiguous(allowed.prefix(5).map { "\(chatTitle($0.0)) (\($0.0.key))" }) }
+        if let best = pick(scored, min: 600) { return grant.allows(best.key) ? .allowed(best.key) : .needsPermission(best.key) }
+        if let best = pick(allowed, min: 0), scored.count == allowed.count { return .allowed(best.key) }
+        if !scored.isEmpty { return .ambiguous(scored.prefix(8).map { candidate($0.0) }) }
         return .none
+    }
+
+    /// "Name (id)" of a chat to choose from, marked when the agent may not read it yet.
+    func candidate(_ c: Conversation) -> String {
+        "\(chatTitle(c)) (\(c.key)\(grant.allows(c.key) ? "" : ", not shared"))"
     }
 
     static func fold(_ s: String) -> String {
@@ -264,7 +312,10 @@ public struct AgentQuery {
             if !c.nickname.isEmpty, c.nickname != name { o["nickname"] = c.nickname }
             if !c.profileName.isEmpty, c.profileName != name { o["profileName"] = c.profileName }
             let key = state.convs[c.number] != nil ? c.number : (state.convs[c.uuid] != nil ? c.uuid : "")
-            if !key.isEmpty, grant.allows(key) { o["chatId"] = key }
+            if !key.isEmpty {
+                o["chatId"] = key
+                o["shared"] = grant.allows(key)
+            }
             out.append((o, score ?? 0))
         }
         out.sort { $0.1 != $1.1 ? $0.1 > $1.1 : jsonString($0.0["name"]) < jsonString($1.0["name"]) }
