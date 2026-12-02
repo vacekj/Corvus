@@ -156,18 +156,77 @@ struct TypingBubbleRow: View {
 }
 
 private struct TypingDots: View {
-    @State private var phase = false
+    var body: some View { PulsingDots(size: 7, spacing: 4, low: 0.3) }
+}
 
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<3) { i in
-                Circle()
-                    .fill(Color.secondary)
-                    .frame(width: 7, height: 7)
-                    .opacity(phase ? 1 : 0.3)
-                    .animation(.easeInOut(duration: 0.5).repeatForever().delay(Double(i) * 0.18), value: phase)
+/// Three dots fading in and out one after another, animated by Core Animation: a SwiftUI animation that
+/// repeats forever had the main thread render its view in every frame, also after it left the screen
+/// (a kept message row), at ~10% CPU with nothing happening.
+struct PulsingDots: NSViewRepresentable {
+    let size: CGFloat
+    let spacing: CGFloat
+    let low: Float
+
+    func makeNSView(context: Context) -> DotsView { DotsView(size: size, spacing: spacing, low: low) }
+    func updateNSView(_ v: DotsView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DotsView, context: Context) -> CGSize? { nsView.intrinsicContentSize }
+
+    final class DotsView: NSView {
+        private let size: CGFloat, spacing: CGFloat, low: Float
+        private var dots: [CALayer] = []
+
+        init(size: CGFloat, spacing: CGFloat, low: Float) {
+            self.size = size
+            self.spacing = spacing
+            self.low = low
+            super.init(frame: NSRect(x: 0, y: 0, width: size * 3 + spacing * 2, height: size))
+            wantsLayer = true
+            for i in 0..<3 {
+                let d = CALayer()
+                d.frame = CGRect(x: CGFloat(i) * (size + spacing), y: 0, width: size, height: size)
+                d.cornerRadius = size / 2
+                d.opacity = low
+                layer?.addSublayer(d)
+                dots.append(d)
+            }
+            updateColors()
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var intrinsicContentSize: NSSize { NSSize(width: size * 3 + spacing * 2, height: size) }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        private func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                for d in dots { d.backgroundColor = NSColor.secondaryLabelColor.cgColor }
             }
         }
-        .onAppear { phase = true }
+
+        /// Animated only while in a window that is on screen.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil {
+                for d in dots { d.removeAllAnimations() }
+                return
+            }
+            let now = CACurrentMediaTime()
+            for (i, d) in dots.enumerated() where d.animation(forKey: "pulse") == nil {
+                let a = CABasicAnimation(keyPath: "opacity")
+                a.fromValue = low
+                a.toValue = 1
+                a.duration = 0.5
+                a.autoreverses = true
+                a.repeatCount = .infinity
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                a.beginTime = now + Double(i) * 0.18
+                a.fillMode = .backwards
+                d.add(a, forKey: "pulse")
+            }
+        }
     }
 }

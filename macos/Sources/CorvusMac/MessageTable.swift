@@ -146,7 +146,10 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         NSAnimationContext.current.duration = 0
         if sameOrder {
             // The usual case: messages added at the end, a few rows changed (receipts, reactions, edits).
-            if oldTyping && !typing { table.removeRows(at: IndexSet(integer: oldMsgs.count), withAnimation: []) }
+            if oldTyping && !typing {
+                table.removeRows(at: IndexSet(integer: oldMsgs.count), withAnimation: [])
+                dropTypingCell()
+            }
             if !appended.isEmpty { table.insertRows(at: appended, withAnimation: []) }
             if typing && !oldTyping { table.insertRows(at: IndexSet(integer: newMsgs.count), withAnimation: []) }
             let reload = changed.subtracting(appended)
@@ -158,6 +161,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             if typing && oldTyping { table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: newMsgs.count)) }
         } else {
             table.reloadData()
+            if oldTyping && !typing { dropTypingCell() }
         }
         NSAnimationContext.endGrouping()
         anchor.restore()
@@ -279,6 +283,11 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
             cells[c.rowID] = nil
             c.removeFromSuperview()
         }
+    }
+
+    /// The typing bubble's view is not kept once nobody types (its dots would go on animating).
+    private func dropTypingCell() {
+        cells.removeValue(forKey: Self.typingID)?.removeFromSuperview()
     }
 
     private func dropCells() {

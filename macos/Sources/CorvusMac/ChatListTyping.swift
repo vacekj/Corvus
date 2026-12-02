@@ -60,18 +60,5 @@ struct ChatRowPreview: View {
 }
 
 private struct RowTypingDots: View {
-    @State private var phase = false
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(0..<3) { i in
-                Circle()
-                    .frame(width: 3.5, height: 3.5)
-                    .opacity(phase ? 1 : 0.25)
-                    .animation(.easeInOut(duration: 0.5).repeatForever().delay(Double(i) * 0.18), value: phase)
-            }
-        }
-        .padding(.top, 3)
-        .onAppear { phase = true }
-    }
+    var body: some View { PulsingDots(size: 3.5, spacing: 2, low: 0.25).padding(.top, 3) }
 }
