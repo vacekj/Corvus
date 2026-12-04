@@ -68,4 +68,11 @@ final class StickerSearchTests: XCTestCase {
         XCTAssertEqual(Gzip.decompress(gz).map { String(decoding: $0, as: UTF8.self) }, "hello lottie")
         XCTAssertNil(Gzip.decompress(Data("plain".utf8)))
     }
+
+    func testRateLimitRetryAfter() {
+        XCTAssertEqual(SignalRateLimit.retryAfter("Could not upload the pack: Rate limit exceeded: retry after PT4320S"), 4320)
+        XCTAssertEqual(SignalRateLimit.retryAfter("Rate limit exceeded: retry after PT1H12M"), 4320)
+        XCTAssertEqual(SignalRateLimit.retryAfter("Rate limit exceeded"), 3600)
+        XCTAssertNil(SignalRateLimit.retryAfter("Could not upload the pack: timed out"))
+    }
 }

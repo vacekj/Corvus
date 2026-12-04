@@ -1,6 +1,7 @@
 import AppKit
 import CorvusCore
 import Foundation
+import os
 
 /// Telegram sticker packs in Signal: Corvus signs in to the user's Telegram account as a Telegram client
 /// (TDLib; a QR code scanned with the phone, once), copies every installed sticker set into a Signal pack
@@ -40,6 +41,15 @@ final class TelegramStickerSync {
     @ObservationIgnored private var queue: [String] = []           // set ids (or "name:<short name>")
     @ObservationIgnored private var working = false
 
+    private static let log = Logger(subsystem: "io.github.corvus.mac", category: "telegram")
+    /// Signal limits how many sticker packs an account creates (a burst, then one every 72 minutes): until
+    /// this time no pack is uploaded, and the queue waits (kept across launches).
+    private static let pausedUntilKey = "telegram.uploadPausedUntil"
+    private var pausedUntil: Date? {
+        get { (UserDefaults.standard.object(forKey: Self.pausedUntilKey) as? Date).flatMap { $0 > Date() ? $0 : nil } }
+        set { UserDefaults.standard.set(newValue, forKey: Self.pausedUntilKey) }
+    }
+    @ObservationIgnored private var resumeTask: Task<Void, Never>?
     private static let connectedKey = "telegram.connected"
     static let autoImportKey = "telegram.autoImport"
     private var autoImport: Bool { UserDefaults.standard.object(forKey: Self.autoImportKey) as? Bool ?? true }
@@ -291,22 +301,28 @@ final class TelegramStickerSync {
         }
     }
 
-    /// Up to three sets at a time (a set spends most of its time waiting for downloads and uploads).
+    /// Up to three sets at a time (a set spends most of its time waiting for downloads and uploads); none
+    /// while Signal's limit on new packs holds.
     private func work() async {
         defer {
             working = false
             progress.removeAll()
-            status = ""
-            // A set queued while the last ones finished.
-            if !queue.isEmpty {
-                working = true
-                Task { await work() }
+            if let until = pausedUntil, !queue.isEmpty {
+                waitForSignal(until)
+            } else {
+                status = ""
+                // A set queued while the last ones finished.
+                if !queue.isEmpty {
+                    working = true
+                    Task { await work() }
+                }
             }
         }
+        if let until = pausedUntil { waitForSignal(until); return }
         await withTaskGroup(of: Void.self) { group in
             var running = 0
             @MainActor func startNext() -> Bool {
-                guard !queue.isEmpty else { return false }
+                guard !queue.isEmpty, pausedUntil == nil else { return false }
                 let id = queue.removeFirst()
                 group.addTask { @MainActor in await self.importOne(id) }
                 return true
@@ -317,6 +333,21 @@ final class TelegramStickerSync {
                 running -= 1
                 while running < 3, startNext() { running += 1 } // the queue may have grown meanwhile
             }
+        }
+    }
+
+    /// Resumes the queue when Signal allows the next pack.
+    private func waitForSignal(_ until: Date) {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        f.dateStyle = Calendar.current.isDateInToday(until) ? .none : .short
+        status = "Signal allows the next sticker pack at \(f.string(from: until)); \(queue.count) pack\(queue.count == 1 ? "" : "s") waiting"
+        resumeTask?.cancel()
+        resumeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(1, until.timeIntervalSinceNow) + 5))
+            guard !Task.isCancelled, let self, !self.working, !self.queue.isEmpty else { return }
+            self.working = true
+            await self.work()
         }
     }
 
@@ -333,9 +364,23 @@ final class TelegramStickerSync {
             if id.hasPrefix("name:") { model.showFlash("“\(set.title)” is already imported.", seconds: 5) }
             return
         }
+        if pausedUntil != nil {
+            queue.insert(id, at: 0) // another set ran into Signal's limit meanwhile
+            progress[set.id] = nil
+            return
+        }
         if let e = await importSet(set, client: client, model: model) {
-            model.showFlash("Could not import “\(set.title)” from Telegram: \(e)", seconds: 10)
+            if let wait = SignalRateLimit.retryAfter(e) {
+                // Signal's limit: this set and the rest wait; nothing is lost.
+                Self.log.info("Signal limits new sticker packs: waiting \(Int(wait), privacy: .public) s")
+                if pausedUntil == nil { pausedUntil = Date().addingTimeInterval(wait) }
+                queue.insert(id, at: 0)
+            } else {
+                Self.log.error("import of set \(set.id, privacy: .public) failed: \(e, privacy: .public)")
+                model.showFlash("Could not import “\(set.title)” from Telegram: \(e)", seconds: 10)
+            }
         } else {
+            Self.log.info("imported set \(set.id, privacy: .public) (\(set.stickers.count) stickers)")
             model.showFlash("Imported “\(set.title)” from Telegram.", seconds: 5)
         }
         progress[set.id] = nil
@@ -413,6 +458,7 @@ final class TelegramStickerSync {
         var record = imported[set.id] ?? Record(title: title)
         record.parts = parts.count
         for (p, range) in parts.enumerated() where p >= record.packs.count {
+            if let until = pausedUntil { return "Rate limit: retry after PT\(Int(until.timeIntervalSinceNow))S" }
             var images: [String: Data] = [:]
             var drafts: [StickerDraft] = []
             for i in order[range] {

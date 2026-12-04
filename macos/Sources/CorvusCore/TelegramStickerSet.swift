@@ -100,3 +100,23 @@ public enum Gzip {
         return Data(out[0..<n])
     }
 }
+
+/// Signal's answer when an account asks too often (e.g. for new sticker packs: a burst, then one every 72
+/// minutes): "Rate limit exceeded: retry after PT4320S".
+public enum SignalRateLimit {
+    /// "Rate limit exceeded: retry after PT4320S" → seconds.
+    public static func retryAfter(_ text: String) -> TimeInterval? {
+        guard text.contains("Rate limit") || text.contains("rate limit") || text.contains("429") else { return nil }
+        guard let r = text.range(of: #"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?"#, options: .regularExpression) else { return 3600 }
+        let d = String(text[r]).dropFirst(2)
+        var total: TimeInterval = 0, number = ""
+        for ch in d {
+            if ch.isNumber || ch == "." { number.append(ch); continue }
+            let v = Double(number) ?? 0
+            number = ""
+            total += ch == "H" ? v * 3600 : ch == "M" ? v * 60 : v
+        }
+        return total > 0 ? total : 3600
+    }
+
+}
