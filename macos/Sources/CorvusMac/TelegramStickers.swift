@@ -4,12 +4,17 @@ import Foundation
 import os
 
 /// Telegram sticker packs in Signal: Corvus signs in to the user's Telegram account as a Telegram client
-/// (TDLib; a QR code scanned with the phone, once), copies every installed sticker set into a Signal pack
-/// and keeps doing so for sets added later, while it runs. A t.me/addstickers link imports any set.
+/// (TDLib; a QR code scanned with the phone, once) and shows every installed sticker set in the sticker
+/// picker, kept up to date while it runs. A t.me/addstickers link adds any set.
 ///
-/// Every sticker format converts: WebP stills directly, Lottie animations (.tgs) with rlottie, WebM videos
-/// with ffmpeg (Homebrew) — each as an animated PNG within Signal's 300 KB, or a still frame when that cannot
-/// be made small enough. Sets with more than 200 stickers become several packs.
+/// Signal lets an account create only a few sticker packs, then one every 72 minutes, so a set becomes a
+/// Signal pack only when a sticker of it is first sent: then the set (its part of at most 200 stickers) is
+/// uploaded and installed, and the sticker goes out as a Signal sticker. While Signal's limit holds, the
+/// sticker goes out as a picture, and the part is uploaded once Signal allows it.
+///
+/// Every sticker format converts (kept on disk once converted): WebP stills directly, Lottie animations
+/// (.tgs) with rlottie, WebM videos with ffmpeg (Homebrew) — each as an animated PNG within Signal's 300 KB,
+/// or a still frame when that cannot be made small enough.
 @MainActor @Observable
 final class TelegramStickerSync {
     enum Login: Equatable {
@@ -26,19 +31,25 @@ final class TelegramStickerSync {
     private(set) var login: Login = .off
     /// What the import is doing ("" when idle).
     private(set) var status = ""
-    /// Telegram set id → what was imported of it.
+    /// Telegram set id → the Signal packs made of it.
     private(set) var imported: [String: Record] = [:]
+    /// The sets shown in the sticker picker: the installed ones in Telegram's order, then those added by link.
+    private(set) var sets: [TelegramStickerSet] = []
 
     struct Record: Codable, Equatable {
         var title: String
-        var packs: [String] = []       // signal.art links, one per part
-        var parts = 1
-        var complete: Bool { packs.count >= parts }
+        /// Part number → signal.art link, and the set's sticker indices in that pack (its stickers in order).
+        var packs: [Int: String] = [:]
+        var stickers: [Int: [Int]] = [:]
     }
 
     @ObservationIgnored weak var model: AppModel?
     @ObservationIgnored private var client: TDClient?
-    @ObservationIgnored private var queue: [String] = []           // set ids (or "name:<short name>")
+    /// Parts waiting for Signal's limit ("<set id>#<part>"), kept across launches.
+    private static let waitingKey = "telegram.waitingParts"
+    @ObservationIgnored private var queue: [String] = UserDefaults.standard.stringArray(forKey: TelegramStickerSync.waitingKey) ?? [] {
+        didSet { UserDefaults.standard.set(queue, forKey: Self.waitingKey) }
+    }
     @ObservationIgnored private var working = false
 
     private static let log = Logger(subsystem: "io.github.corvus.mac", category: "telegram")
@@ -51,12 +62,13 @@ final class TelegramStickerSync {
     }
     @ObservationIgnored private var resumeTask: Task<Void, Never>?
     private static let connectedKey = "telegram.connected"
-    static let autoImportKey = "telegram.autoImport"
-    private var autoImport: Bool { UserDefaults.standard.object(forKey: Self.autoImportKey) as? Bool ?? true }
+    static let showSetsKey = "telegram.showSets"
+    private var showSets: Bool { UserDefaults.standard.object(forKey: Self.showSetsKey) as? Bool ?? true }
 
     init(model: AppModel) {
         self.model = model
         imported = Self.loadRecords()
+        sets = Self.loadSets()
     }
 
     #if DEBUG
@@ -203,10 +215,7 @@ final class TelegramStickerSync {
             // An answer to a request sent without waiting for it (the parameters): sign-in cannot go on.
             if login == .starting { login = .failed(o["message"] as? String ?? "Telegram refused to start.") }
         case "updateInstalledStickerSets":
-            guard autoImport, isReady else { return }
-            for id in (o["sticker_set_ids"] as? [Any] ?? []).map(TelegramStickerSet.idString) where !id.isEmpty {
-                enqueue(id)
-            }
+            if isReady { refreshSets() }
         default:
             break
         }
@@ -254,14 +263,14 @@ final class TelegramStickerSync {
                 let me = try? await client.call(["@type": "getMe"])
                 let name = [me?["first_name"] as? String, me?["last_name"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
                 login = .ready(name: name.joined(separator: " "))
-                if autoImport { importInstalled() }
+                refreshSets()
+                if !queue.isEmpty, !working { working = true; await work() }
             }
         case "authorizationStateLoggingOut":
             login = .off
         case "authorizationStateClosed":
             client.forget()
             self.client = nil
-            queue.removeAll()
             if !UserDefaults.standard.bool(forKey: Self.connectedKey) {
                 // Signed out: TDLib's data is of no use any more.
                 try? FileManager.default.removeItem(at: AppPaths.dataDir.appendingPathComponent("telegram", isDirectory: true))
@@ -272,139 +281,108 @@ final class TelegramStickerSync {
         }
     }
 
-    // MARK: Importing
+    // MARK: Sets
 
-    /// Every installed set (stickers, masks and custom emoji) not imported yet.
-    func importInstalled() {
-        guard let client, isReady else { return }
+    /// Telegram set ids added by link (shown after the installed ones).
+    private static let linkedKey = "telegram.linkedSets"
+    @ObservationIgnored private var refreshing = false
+
+    /// The installed sets (stickers, masks, custom emoji) and the linked ones, read again from Telegram.
+    func refreshSets() {
+        guard let client, isReady, showSets, !refreshing else { return }
+        refreshing = true
         Task {
+            defer { refreshing = false }
+            var ids: [String] = []
             for type in ["stickerTypeRegular", "stickerTypeMask", "stickerTypeCustomEmoji"] {
                 guard let r = try? await client.call(["@type": "getInstalledStickerSets", "sticker_type": ["@type": type]]) else { continue }
-                for s in r["sets"] as? [[String: Any]] ?? [] {
-                    let id = TelegramStickerSet.idString(s["id"])
-                    if !id.isEmpty { enqueue(id) }
-                }
+                ids += (r["sets"] as? [[String: Any]] ?? []).map { TelegramStickerSet.idString($0["id"]) }.filter { !$0.isEmpty }
             }
-        }
-    }
-
-    /// A t.me/addstickers link's set, installed or not.
-    func importLink(_ name: String) { enqueue("name:" + name, force: true) }
-
-    private func enqueue(_ id: String, force: Bool = false) {
-        if !force, imported[id]?.complete == true { return }
-        guard !queue.contains(id) else { return }
-        queue.append(id)
-        if !working {
-            working = true // before the task starts: further sets go to this one loop
-            Task { await work() }
-        }
-    }
-
-    /// Up to three sets at a time (a set spends most of its time waiting for downloads and uploads); none
-    /// while Signal's limit on new packs holds.
-    private func work() async {
-        defer {
-            working = false
-            progress.removeAll()
-            if let until = pausedUntil, !queue.isEmpty {
-                waitForSignal(until)
-            } else {
-                status = ""
-                // A set queued while the last ones finished.
-                if !queue.isEmpty {
-                    working = true
-                    Task { await work() }
-                }
+            for id in UserDefaults.standard.stringArray(forKey: Self.linkedKey) ?? [] where !ids.contains(id) { ids.append(id) }
+            let known = Dictionary(sets.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var out: [TelegramStickerSet] = []
+            for id in ids {
+                if let s = known[id] { out.append(s); continue }
+                if let o = try? await client.call(["@type": "getStickerSet", "set_id": id]), let s = TelegramStickerSet.parse(o) { out.append(s) }
             }
+            sets = out
+            Self.saveSets(out)
         }
-        if let until = pausedUntil { waitForSignal(until); return }
-        await withTaskGroup(of: Void.self) { group in
-            var running = 0
-            @MainActor func startNext() -> Bool {
-                guard !queue.isEmpty, pausedUntil == nil else { return false }
-                let id = queue.removeFirst()
-                group.addTask { @MainActor in await self.importOne(id) }
-                return true
+    }
+
+    /// A t.me/addstickers link's set: shown with the others (not installed in Telegram).
+    func addLink(_ name: String) {
+        guard let client, isReady else { return }
+        Task {
+            guard let o = try? await client.call(["@type": "searchStickerSet", "name": name]), let set = TelegramStickerSet.parse(o) else {
+                model?.showFlash("Telegram has no sticker set “\(name)”.", seconds: 6)
+                return
             }
-            while running < 3, startNext() { running += 1 }
-            while running > 0 {
-                await group.next()
-                running -= 1
-                while running < 3, startNext() { running += 1 } // the queue may have grown meanwhile
+            var linked = UserDefaults.standard.stringArray(forKey: Self.linkedKey) ?? []
+            if !linked.contains(set.id) { linked.append(set.id) }
+            UserDefaults.standard.set(linked, forKey: Self.linkedKey)
+            if !sets.contains(where: { $0.id == set.id }) {
+                sets.append(set)
+                Self.saveSets(sets)
             }
+            model?.showFlash("“\(set.title)” is in the sticker picker.", seconds: 5)
         }
     }
 
-    /// Resumes the queue when Signal allows the next pack.
-    private func waitForSignal(_ until: Date) {
-        let f = DateFormatter()
-        f.timeStyle = .short
-        f.dateStyle = Calendar.current.isDateInToday(until) ? .none : .short
-        status = "Signal allows the next sticker pack at \(f.string(from: until)); \(queue.count) pack\(queue.count == 1 ? "" : "s") waiting"
-        resumeTask?.cancel()
-        resumeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(1, until.timeIntervalSinceNow) + 5))
-            guard !Task.isCancelled, let self, !self.working, !self.queue.isEmpty else { return }
-            self.working = true
-            await self.work()
-        }
+    /// Signal packs made of Telegram sets: the picker shows those as the Telegram sets they came from.
+    var signalPackIds: Set<String> {
+        Set(imported.values.flatMap { $0.packs.values }.compactMap { StickerPackLink.find(in: $0)?.packId })
     }
 
-    private func importOne(_ id: String) async {
-        guard let client, let model else { return }
-        let request: [String: Any] = id.hasPrefix("name:")
-            ? ["@type": "searchStickerSet", "name": String(id.dropFirst(5))]
-            : ["@type": "getStickerSet", "set_id": id]
-        guard let o = try? await client.call(request), let set = TelegramStickerSet.parse(o) else {
-            if id.hasPrefix("name:") { model.showFlash("Telegram has no sticker set “\(id.dropFirst(5))”.", seconds: 6) }
-            return
-        }
-        if imported[set.id]?.complete == true {
-            if id.hasPrefix("name:") { model.showFlash("“\(set.title)” is already imported.", seconds: 5) }
-            return
-        }
-        if pausedUntil != nil {
-            queue.insert(id, at: 0) // another set ran into Signal's limit meanwhile
-            progress[set.id] = nil
-            return
-        }
-        if let e = await importSet(set, client: client, model: model) {
-            if let wait = SignalRateLimit.retryAfter(e) {
-                // Signal's limit: this set and the rest wait; nothing is lost.
-                Self.log.info("Signal limits new sticker packs: waiting \(Int(wait), privacy: .public) s")
-                if pausedUntil == nil { pausedUntil = Date().addingTimeInterval(wait) }
-                queue.insert(id, at: 0)
-            } else {
-                Self.log.error("import of set \(set.id, privacy: .public) failed: \(e, privacy: .public)")
-                model.showFlash("Could not import “\(set.title)” from Telegram: \(e)", seconds: 10)
+    // MARK: Pictures
+
+    @ObservationIgnored private var inFlight: [String: Task<Data?, Never>] = [:]
+    @ObservationIgnored private let memory: NSCache<NSString, NSData> = { let c = NSCache<NSString, NSData>(); c.totalCostLimit = 64 << 20; return c }()
+
+    private static var cacheDir: URL { AppPaths.dataDir.appendingPathComponent("telegram-stickers", isDirectory: true) }
+    private static func cacheFile(_ setId: String, _ index: Int) -> URL {
+        cacheDir.appendingPathComponent(setId, isDirectory: true).appendingPathComponent("\(index).png")
+    }
+
+    /// Sticker `index` of a set in Signal's format: from memory, from disk, or downloaded and converted now.
+    func picture(_ set: TelegramStickerSet, _ index: Int) async -> Data? {
+        let key = "\(set.id):\(index)"
+        if let d = memory.object(forKey: key as NSString) { return d as Data }
+        if let t = inFlight[key] { return await t.value }
+        let file = Self.cacheFile(set.id, index)
+        let task = Task<Data?, Never> { @MainActor [weak self] in
+            if let d = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: file) }).value { return d }
+            guard let self, let client = self.client, index < set.stickers.count else { return nil }
+            let s = set.stickers[index]
+            let main = await self.download(s.fileId, client: client)
+            var out = await Self.convert(s, data: main, thumbnail: nil)
+            if out == nil, s.thumbnailIsStill, let id = s.thumbnailFileId, let thumb = await self.download(id, client: client) {
+                out = await Self.convert(s, data: nil, thumbnail: thumb)
             }
-        } else {
-            Self.log.info("imported set \(set.id, privacy: .public) (\(set.stickers.count) stickers)")
-            model.showFlash("Imported “\(set.title)” from Telegram.", seconds: 5)
+            guard let data = out?.data else { return nil }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+            return data
         }
-        progress[set.id] = nil
-        refreshStatus()
+        inFlight[key] = task
+        let data = await task.value
+        inFlight[key] = nil
+        if let data { memory.setObject(data as NSData, forKey: key as NSString, cost: data.count) }
+        return data
     }
 
-    /// Sets being imported: title, stickers converted, stickers in all.
-    @ObservationIgnored private var progress: [String: (title: String, done: Int, total: Int)] = [:]
-
-    private func refreshStatus() {
-        guard !progress.isEmpty else { status = ""; return }
-        if progress.count == 1, let p = progress.values.first {
-            status = p.done < p.total ? "Importing “\(p.title)”: \(p.done) of \(p.total)" : "Uploading “\(p.title)” to Signal …"
-        } else {
-            let done = progress.values.reduce(0) { $0 + $1.done }, total = progress.values.reduce(0) { $0 + $1.total }
-            status = "Importing \(progress.count) packs: \(done) of \(total) stickers"
-        }
+    private func download(_ fileId: Int, client: TDClient) async -> Data? {
+        guard let f = try? await client.call(["@type": "downloadFile", "file_id": fileId, "priority": 16,
+                                              "offset": 0, "limit": 0, "synchronous": true]),
+              let path = (f["local"] as? [String: Any])?["path"] as? String, !path.isEmpty else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: path))
     }
 
-    /// Conversions use every core and no more (each keeps one busy), whichever sets they belong to.
+    /// Conversions use every core and no more (each keeps one busy).
     private static let converters: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount)
-        q.qualityOfService = .utility
+        q.qualityOfService = .userInitiated
         return q
     }()
 
@@ -414,72 +392,171 @@ final class TelegramStickerSync {
         }
     }
 
-    /// Converts and uploads `set` (in parts of at most 200 stickers); returns an error text or nil.
-    private func importSet(_ set: TelegramStickerSet, client: TDClient, model: AppModel) async -> String? {
-        let title = set.title.isEmpty ? set.name : set.title
-        progress[set.id] = (title, 0, set.stickers.count)
-        refreshStatus()
-        // Every file is asked for at once: Telegram sends them in parallel while the first ones convert.
-        for s in set.stickers {
-            client.send(["@type": "downloadFile", "file_id": s.fileId, "priority": 16, "offset": 0, "limit": 0, "synchronous": false])
+    // MARK: Sending
+
+    /// Sends sticker `index` of a Telegram set to `chat`: as a Signal sticker when its pack exists or can be
+    /// made now, else as a picture (and its pack is made once Signal allows it).
+    func send(_ set: TelegramStickerSet, _ index: Int, to chat: String) {
+        guard let model else { return }
+        let parts = StickerPackSplit.parts(count: set.stickers.count)
+        guard let part = parts.firstIndex(where: { $0.contains(index) }) else { return }
+        /// The sticker shows at once in the chat: its picture is already here.
+        func sendSticker(_ sticker: Attachment) async {
+            let key = AppModel.stickerKey(sticker.stickerPackId, sticker.stickerId)
+            if model.stickerImages[key] == nil, let d = await picture(set, index) { model.stickerImages[key] = d }
+            model.sendMessage(sticker: sticker, chat: chat)
         }
-        let download: @MainActor (Int) async -> Data? = { fileId in
-            guard let f = try? await client.call(["@type": "downloadFile", "file_id": fileId, "priority": 16,
-                                                  "offset": 0, "limit": 0, "synchronous": true]),
-                  let path = (f["local"] as? [String: Any])?["path"] as? String, !path.isEmpty else { return nil }
-            return try? Data(contentsOf: URL(fileURLWithPath: path))
-        }
-        var converted: [Int: (StickerImageConverter.Output, String)] = [:]
-        await withTaskGroup(of: (Int, StickerImageConverter.Output?).self) { group in
-            var next = 0
-            func start() {
-                guard next < set.stickers.count else { return }
-                let i = next, s = set.stickers[i]
-                next += 1
-                group.addTask { @MainActor in
-                    let main = await download(s.fileId)
-                    if let out = await Self.convert(s, data: main, thumbnail: nil) { return (i, out) }
-                    // The still thumbnail only when the sticker itself could not be converted.
-                    guard s.thumbnailIsStill, let id = s.thumbnailFileId, let thumb = await download(id) else { return (i, nil) }
-                    return (i, await Self.convert(s, data: nil, thumbnail: thumb))
+        Task {
+            if let sticker = signalSticker(set.id, part: part, index: index) {
+                await sendSticker(sticker)
+                return
+            }
+            if pausedUntil == nil {
+                status = "Making “\(set.title)” a Signal sticker pack …"
+                let e = await upload(set, part: part, range: parts[part])
+                status = ""
+                if e == nil, let sticker = signalSticker(set.id, part: part, index: index) {
+                    await sendSticker(sticker)
+                    return
+                }
+                if let e, SignalRateLimit.retryAfter(e) == nil {
+                    Self.log.error("pack of set \(set.id, privacy: .public) failed: \(e, privacy: .public)")
                 }
             }
-            for _ in 0..<12 { start() }
-            for await (i, out) in group {
-                if let out { converted[i] = (out, set.stickers[i].emoji) }
-                progress[set.id]?.done += 1
-                refreshStatus()
-                start()
+            // Signal's limit (or a failed upload): the sticker as a picture now, the pack later.
+            waitFor(set.id, part: part)
+            guard let data = await picture(set, index) else {
+                model.showFlash("Could not convert this sticker.", seconds: 5)
+                return
             }
+            let file = AppPaths.tempDir.appendingPathComponent("sticker-\(UUID().uuidString.prefix(8)).png")
+            do { try data.write(to: file) } catch { return }
+            model.sendMessage(files: [file.path], chat: chat)
         }
-        let order = converted.keys.sorted()
+    }
+
+    /// The Signal sticker of a Telegram sticker whose pack exists.
+    private func signalSticker(_ setId: String, part: Int, index: Int) -> Attachment? {
+        guard let r = imported[setId], let uri = r.packs[part], let link = StickerPackLink.find(in: uri),
+              let position = r.stickers[part]?.firstIndex(of: index) else { return nil }
+        return Attachment.sticker(packId: link.packId, stickerId: position)
+    }
+
+    /// Converts and uploads one part of a set as a Signal pack, and installs it; an error text or nil.
+    private func upload(_ set: TelegramStickerSet, part: Int, range: Range<Int>) async -> String? {
+        guard let model else { return "Corvus is not ready." }
+        if let until = pausedUntil { return "Rate limit: retry after PT\(Int(until.timeIntervalSinceNow))S" }
+        var converted: [Int: Data] = [:]
+        await withTaskGroup(of: (Int, Data?).self) { group in
+            for i in range { group.addTask { @MainActor in (i, await self.picture(set, i)) } }
+            for await (i, d) in group { if let d { converted[i] = d } }
+        }
+        let order = range.filter { converted[$0] != nil }
         guard !order.isEmpty else { return "none of its stickers could be converted" }
-        let parts = StickerPackSplit.parts(count: order.count)
-        var record = imported[set.id] ?? Record(title: title)
-        record.parts = parts.count
-        for (p, range) in parts.enumerated() where p >= record.packs.count {
-            if let until = pausedUntil { return "Rate limit: retry after PT\(Int(until.timeIntervalSinceNow))S" }
-            var images: [String: Data] = [:]
-            var drafts: [StickerDraft] = []
-            for i in order[range] {
-                let (out, emoji) = converted[i]!
-                let file = "\(drafts.count).png"
-                images[file] = out.data
-                let e = emoji.trimmingCharacters(in: .whitespaces)
-                drafts.append(StickerDraft(file: file, emoji: e.isEmpty ? "🙂" : String(e.prefix(1)), animated: out.animated))
+        var images: [String: Data] = [:]
+        var drafts: [StickerDraft] = []
+        for i in order {
+            let file = "\(drafts.count).png"
+            images[file] = converted[i]!
+            let e = set.stickers[i].emoji.trimmingCharacters(in: .whitespaces)
+            drafts.append(StickerDraft(file: file, emoji: e.isEmpty ? "🙂" : String(e.prefix(1))))
+        }
+        let parts = StickerPackSplit.parts(count: set.stickers.count).count
+        let manifest = StickerManifest(title: StickerPackSplit.title(set.title.isEmpty ? set.name : set.title, part: part, of: parts),
+                                       author: "Telegram", stickers: drafts)
+        switch await model.uploadStickerPack(manifest, images: images) {
+        case .failure(let e):
+            if let wait = SignalRateLimit.retryAfter(e.text) {
+                Self.log.info("Signal limits new sticker packs: waiting \(Int(wait), privacy: .public) s")
+                pausedUntil = Date().addingTimeInterval(wait)
             }
-            let manifest = StickerManifest(title: StickerPackSplit.title(title, part: p, of: parts.count), author: "Telegram",
-                                           stickers: drafts)
-            switch await model.uploadStickerPack(manifest, images: images) {
-            case .failure(let e): return e.text
-            case .success(let link):
-                if let e = await model.addStickerPack(link, quiet: true) { return e }
-                record.packs.append(link.uri)
-                imported[set.id] = record
-                saveRecords()
+            return e.text
+        case .success(let link):
+            if let e = await model.addStickerPack(link, quiet: true) { return e }
+            var record = imported[set.id] ?? Record(title: set.title)
+            record.packs[part] = link.uri
+            record.stickers[part] = order
+            imported[set.id] = record
+            saveRecords()
+            queue.removeAll { $0 == "\(set.id)#\(part)" }
+            Self.log.info("made a Signal pack of set \(set.id, privacy: .public) part \(part, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// A part to upload once Signal allows it.
+    private func waitFor(_ setId: String, part: Int) {
+        let id = "\(setId)#\(part)"
+        if !queue.contains(id) { queue.append(id) }
+        if let until = pausedUntil { waitForSignal(until) }
+        else if !working { working = true; Task { await work() } }
+    }
+
+    /// Uploads the waiting parts, one at a time, as Signal's limit allows.
+    private func work() async {
+        defer { working = false }
+        while !queue.isEmpty, isReady {
+            if let until = pausedUntil { waitForSignal(until); return }
+            let id = queue[0]
+            let bits = id.split(separator: "#")
+            guard bits.count == 2, let part = Int(bits[1]), let set = sets.first(where: { $0.id == String(bits[0]) }) else {
+                queue.removeFirst()
+                continue
+            }
+            let parts = StickerPackSplit.parts(count: set.stickers.count)
+            guard part < parts.count, imported[set.id]?.packs[part] == nil else { queue.removeFirst(); continue }
+            status = "Making “\(set.title)” a Signal sticker pack …"
+            let e = await upload(set, part: part, range: parts[part])
+            status = ""
+            if let e, SignalRateLimit.retryAfter(e) == nil {
+                Self.log.error("pack of set \(set.id, privacy: .public) failed: \(e, privacy: .public)")
+                queue.removeAll { $0 == id } // not retried forever; sending a sticker of it asks again
             }
         }
-        return nil
+        if queue.isEmpty { status = "" }
+    }
+
+    /// Resumes the waiting parts when Signal allows the next pack.
+    private func waitForSignal(_ until: Date) {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        f.dateStyle = Calendar.current.isDateInToday(until) ? .none : .short
+        status = "Signal allows the next sticker pack at \(f.string(from: until)); \(queue.count) waiting"
+        resumeTask?.cancel()
+        resumeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(1, until.timeIntervalSinceNow) + 5))
+            guard !Task.isCancelled, let self, !self.working, !self.queue.isEmpty else { return }
+            self.working = true
+            await self.work()
+        }
+    }
+
+    #if DEBUG
+    /// UI checks: a set whose stickers are the given pictures (already converted), and Signal's limit.
+    func debugAddSet(id: String, title: String, pictures: [Data]) {
+        for (i, d) in pictures.enumerated() {
+            let f = Self.cacheFile(id, i)
+            try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? d.write(to: f)
+        }
+        let stickers = pictures.indices.map { TelegramStickerSet.Sticker(fileId: $0, emoji: ["❤️", "😺", "👍"][$0 % 3], format: .webp) }
+        sets.append(TelegramStickerSet(id: id, name: id, title: title, stickers: stickers))
+    }
+
+    func debugPause(_ seconds: TimeInterval) { pausedUntil = seconds > 0 ? Date().addingTimeInterval(seconds) : nil }
+    #endif
+
+    // MARK: Sets on disk
+
+    private static var setsURL: URL { AppPaths.dataDir.appendingPathComponent("telegram-sets.json") }
+
+    private static func loadSets() -> [TelegramStickerSet] {
+        guard let d = try? Data(contentsOf: setsURL) else { return [] }
+        return (try? JSONDecoder().decode([TelegramStickerSet].self, from: d)) ?? []
+    }
+
+    private static func saveSets(_ s: [TelegramStickerSet]) {
+        if let d = try? JSONEncoder().encode(s) { try? d.write(to: setsURL, options: .atomic) }
     }
 
     // MARK: Records
@@ -496,10 +573,4 @@ final class TelegramStickerSync {
     }
 }
 
-private extension Optional {
-    func asyncMap<T>(_ f: (Wrapped) async -> T) async -> T? {
-        guard let v = self else { return nil }
-        return await f(v)
-    }
-}
 

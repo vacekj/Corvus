@@ -74,8 +74,7 @@ struct AddStickerPackField: View {
             }
         } else if let telegram, model.telegram.isReady {
             // Runs in the background; the window's status line reports it.
-            model.telegram.importLink(telegram)
-            model.showFlash("Importing the Telegram sticker set …", seconds: 4)
+            model.telegram.addLink(telegram)
             text = ""
             finished()
         }

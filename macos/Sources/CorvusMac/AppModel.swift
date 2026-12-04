@@ -1661,29 +1661,34 @@ final class AppModel {
         composerFocusRequest += 1
     }
 
-    func sendMessage(sticker: Attachment? = nil) {
-        if !editKey.isEmpty && sticker == nil {
+    /// Sends the composer's text and files, or (`sticker`, `files`) just a sticker or just those files without
+    /// touching the composer; `chat` sends somewhere else than the open chat (a send that waited for something).
+    func sendMessage(sticker: Attachment? = nil, files sendFiles: [String]? = nil, chat: String? = nil) {
+        let fromComposer = sticker == nil && sendFiles == nil
+        if !editKey.isEmpty && fromComposer {
             sendEdit(composerText.trimmingCharacters(in: .whitespacesAndNewlines))
             return
         }
-        let text = sticker == nil ? composerText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        guard let key = current, let c = chats.convs[key], !(text.isEmpty && pendingFiles.isEmpty && sticker == nil) else { return }
+        let text = fromComposer ? composerText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let files = sendFiles ?? (fromComposer ? pendingFiles : [])
+        guard let key = chat ?? current, let c = chats.convs[key], !(text.isEmpty && files.isEmpty && sticker == nil) else { return }
         guard connected else {
             showFlash("Not connected to Signal.", seconds: 5)
             return
         }
         guard !isSendLocked(key) else { return } // message request, blocked chat or left group
-        if sticker == nil && linkDraft.isPending(for: text) { // the link preview is still loading
+        if fromComposer && linkDraft.isPending(for: text) { // the link preview is still loading
             deferSendForLinkPreview()
             return
         }
-        let files = sticker == nil ? pendingFiles : [], quote = replyQuote, gifAnalytics = pendingGifAnalyticsUrl
-        let voiceNote = voiceNoteNext && sticker == nil
-        voiceNoteNext = false
+        // The reply being written belongs to the open chat.
+        let quote = key == current ? replyQuote : Quote(), gifAnalytics = fromComposer ? pendingGifAnalyticsUrl : nil
+        let voiceNote = voiceNoteNext && fromComposer
+        if fromComposer { voiceNoteNext = false }
         // View Once: exactly one photo or video, no text (like the official clients).
-        let viewOnce = viewOnceNext && sticker == nil && files.count == 1 && text.isEmpty
+        let viewOnce = viewOnceNext && fromComposer && files.count == 1 && text.isEmpty
             && ["image/", "video/"].contains { Media.mimeType(forFile: files[0]).hasPrefix($0) }
-        viewOnceNext = false
+        if fromComposer { viewOnceNext = false }
 
         var p: JSON = [:]
         let formatted = parseMarkdownStyles(text) // **bold**, _italic_, ~strike~, `mono`, ||spoiler||
@@ -1746,12 +1751,12 @@ final class AppModel {
         chats.pendingSends[pendingId] = pending
         chats.convs[key]!.insertSorted(preview)
 
-        if sticker == nil {
+        if fromComposer {
             composerText = ""
             pendingFiles = []
             linkDraft.reset()
         }
-        replyQuote = Quote()
+        if key == current { replyQuote = Quote() }
         composerTypingReset()
         if !files.isEmpty { showFlash("Sending …", seconds: 120) }
         scrollToMessage(index: chats.convs[key]!.msgs.firstIndex { $0.id == preview.id } ?? 0)

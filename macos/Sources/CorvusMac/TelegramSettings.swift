@@ -11,7 +11,7 @@ struct TelegramSettings: View {
     @State private var phone = ""
     @State private var code = ""
     @State private var password = ""
-    @AppStorage(TelegramStickerSync.autoImportKey) private var autoImport = true
+    @AppStorage(TelegramStickerSync.showSetsKey) private var showSets = true
 
     var body: some View {
         let sync = model.telegram
@@ -65,10 +65,10 @@ struct TelegramSettings: View {
                     }
                 case .ready(let name):
                     LabeledContent("Signed in as", value: name.isEmpty ? "Telegram account" : name)
-                    Toggle("Import new sticker packs automatically", isOn: $autoImport)
-                        .onChange(of: autoImport) { _, on in if on { sync.importInstalled() } }
+                    Toggle("Show Telegram sticker packs", isOn: $showSets)
+                        .onChange(of: showSets) { _, on in if on { sync.refreshSets() } }
+                    LabeledContent("Sticker packs", value: "\(sync.sets.count)")
                     HStack {
-                        Button("Import installed packs now") { sync.importInstalled() }
                         Spacer()
                         Button("Disconnect", role: .destructive) { sync.disconnect() }
                     }
@@ -83,10 +83,10 @@ struct TelegramSettings: View {
                 Text("Telegram stickers")
             }
             if !sync.imported.isEmpty {
-                Section("Imported") {
+                Section("In Signal") {
                     ForEach(sync.imported.sorted { $0.value.title.localizedCaseInsensitiveCompare($1.value.title) == .orderedAscending },
                             id: \.key) { _, r in
-                        LabeledContent(r.title, value: r.parts > 1 ? "\(r.packs.count) of \(r.parts) packs" : (r.complete ? "✓" : "…"))
+                        LabeledContent(r.title, value: r.packs.count > 1 ? "\(r.packs.count) packs" : "")
                     }
                 }
             }

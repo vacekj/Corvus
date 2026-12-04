@@ -219,6 +219,18 @@ enum DebugHooks {
                 write(w, arg)
                 w.orderOut(nil)
             }
+        case "telegram-fake-set":
+            // telegram-fake-set <id> <png files…>: a Telegram set in the picker without Telegram
+            let a = arg.split(separator: " ").map(String.init)
+            guard a.count >= 2 else { break }
+            model.telegram.debugAddSet(id: a[0], title: "Fake " + a[0], pictures: a.dropFirst().compactMap { FileManager.default.contents(atPath: $0) })
+        case "telegram-send":
+            // telegram-send <set id> <index>: as a click on that sticker in the picker
+            let a = arg.split(separator: " ").map(String.init)
+            if a.count == 2, let i = Int(a[1]), let set = model.telegram.sets.first(where: { $0.id == a[0] }), let chat = model.current {
+                model.telegram.send(set, i, to: chat)
+            }
+        case "telegram-pause": model.telegram.debugPause(Double(arg) ?? 0) // seconds of Signal's limit; 0 lifts it
         case "telegram-libs":
             // telegram-libs: whether TDLib and rlottie load
             let v = TDJSON.shared?.execute(["@type": "getOption", "name": "version"])?["value"] as? String ?? "missing"

@@ -2,10 +2,10 @@ import Compression
 import Foundation
 
 /// A Telegram sticker set as TDLib describes it (`stickerSet`: title, name, stickers with their file and format).
-public struct TelegramStickerSet: Equatable, Sendable {
-    public enum Format: Equatable, Sendable { case webp, tgs, webm }
+public struct TelegramStickerSet: Equatable, Sendable, Codable {
+    public enum Format: String, Equatable, Sendable, Codable { case webp, tgs, webm }
 
-    public struct Sticker: Equatable, Sendable {
+    public struct Sticker: Equatable, Sendable, Codable {
         public var fileId: Int
         public var emoji: String
         public var format: Format
