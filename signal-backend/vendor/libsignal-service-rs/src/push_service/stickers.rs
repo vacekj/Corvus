@@ -15,7 +15,8 @@ use super::{
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerPackUploadItem {
-    pub id: u32,
+    /// The sticker's index in the pack; -1 for the manifest.
+    pub id: i32,
     #[serde(flatten)]
     pub attributes: AttachmentV2UploadAttributes,
 }
@@ -83,5 +84,21 @@ impl PushService {
         .await?
         .error_for_status()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The shape Signal-Server's StickerController answers with (the manifest's id is -1).
+    #[test]
+    fn upload_form_parses() {
+        let json = r#"{"packId":"0123456789abcdef0123456789abcdef","manifest":{"id":-1,"key":"stickers/0123/manifest.proto",
+            "credential":"c","acl":"private","algorithm":"AWS4-HMAC-SHA256","date":"20261204T000000Z","policy":"p","signature":"s"},
+            "stickers":[{"id":0,"key":"stickers/0123/full/0","credential":"c","acl":"private","algorithm":"AWS4-HMAC-SHA256",
+            "date":"20261204T000000Z","policy":"p","signature":"s"}]}"#;
+        let form: super::StickerPackUploadForm = serde_json::from_str(json).unwrap();
+        assert_eq!(form.manifest.id, -1);
+        assert_eq!(form.stickers.len(), 1);
+        assert_eq!(form.stickers[0].attributes.key, "stickers/0123/full/0");
     }
 }

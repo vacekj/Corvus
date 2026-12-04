@@ -1,0 +1,25 @@
+#!/bin/sh
+# A new worktree (`git worktree add` runs this with an all-zero previous HEAD) gets copy-on-write clones of
+# the main checkout's Rust build output, so its first build reuses the compiled dependencies instead of
+# building everything again. APFS clones are instant and take no space until files change.
+[ "$1" = "0000000000000000000000000000000000000000" ] || exit 0
+here=$(git rev-parse --show-toplevel) || exit 0
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+[ -n "$main" ] && [ "$main" != "$here" ] || exit 0
+# Local-only files of the main checkout (listed in .git/info/exclude, e.g. signal-backend/.cargo/config.toml
+# with this machine's build profile): without them the worktree builds with another profile, and none of the
+# cloned build output matches.
+git_dir=$(git rev-parse --git-common-dir)
+sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$git_dir/info/exclude" 2>/dev/null | while IFS= read -r f; do
+    case "$f" in *'*'*|*'?'*|*'['*) continue ;; esac
+    f=${f#/}
+    [ -f "$main/$f" ] && [ ! -e "$here/$f" ] && mkdir -p "$(dirname "$here/$f")" && cp -c "$main/$f" "$here/$f"
+done
+for d in signal-backend/target tools/signal-desktop-import/target macos/.build/vendor; do
+    [ -d "$main/$d" ] && [ ! -e "$here/$d" ] || continue
+    mkdir -p "$(dirname "$here/$d")"
+    # One clonefile(2) call clones the whole tree (about a second); cp -c clones file by file.
+    /usr/bin/python3 -c 'import ctypes, sys; sys.exit(ctypes.CDLL(None).clonefile(sys.argv[1].encode(), sys.argv[2].encode(), 0) != 0)' \
+        "$main/$d" "$here/$d" 2>/dev/null || cp -c -R "$main/$d" "$here/$d" 2>/dev/null || true
+done
+exit 0

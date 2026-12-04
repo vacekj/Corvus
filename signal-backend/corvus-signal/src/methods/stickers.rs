@@ -186,7 +186,7 @@ async fn upload_pack(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
     let push_ref = &push;
     futures::stream::iter(form.stickers.iter())
         .map(|item| {
-            let data = files.get(item.id as usize).cloned();
+            let data = usize::try_from(item.id).ok().and_then(|i| files.get(i)).cloned();
             let encrypted = data.map(encrypt);
             async move {
                 let data = encrypted.ok_or_else(|| fail("The server sent a form for an unknown sticker"))?;

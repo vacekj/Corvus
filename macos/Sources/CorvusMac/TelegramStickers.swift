@@ -285,13 +285,24 @@ final class TelegramStickerSync {
         if !force, imported[id]?.complete == true { return }
         guard !queue.contains(id) else { return }
         queue.append(id)
-        if !working { Task { await work() } }
+        if !working {
+            working = true // before the task starts: further sets go to this one loop
+            Task { await work() }
+        }
     }
 
     /// Up to three sets at a time (a set spends most of its time waiting for downloads and uploads).
     private func work() async {
-        working = true
-        defer { working = false; progress.removeAll(); status = "" }
+        defer {
+            working = false
+            progress.removeAll()
+            status = ""
+            // A set queued while the last ones finished.
+            if !queue.isEmpty {
+                working = true
+                Task { await work() }
+            }
+        }
         await withTaskGroup(of: Void.self) { group in
             var running = 0
             @MainActor func startNext() -> Bool {
