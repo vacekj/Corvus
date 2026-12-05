@@ -273,6 +273,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         useCounter += 1
         cell.lastUse = useCounter
+        VisibleAnimatingImageView.refreshSoon() // a parked row may be back on screen
         return cell
     }
 
@@ -302,6 +303,7 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     fileprivate func park(_ cell: MessageCellView) {
         guard let staging, cell.superview !== staging else { return }
         staging.addSubview(cell)
+        VisibleAnimatingImageView.refreshSoon()
     }
 
     /// All lists' controllers: the kept lists of chats not on screen give back their row views first.
@@ -630,8 +632,17 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
     /// The first time the table has a size: its end in view.
     func laidOut() {
         guard !didInitialScroll, let table, table.bounds.width > 0, rowCount > 0 else { return }
-        let last = IndexSet(integersIn: max(0, msgs.count - 40)..<msgs.count)
-        let changed = measure(last)
+        // The newest rows, as many as fill the list and half as much again (forty at most): the rows above
+        // them are measured in idle steps, nearest first. Forty at once took over a second at launch.
+        let fill = (scrollView?.contentView.bounds.height ?? 800) * 1.5
+        var changed = IndexSet()
+        var covered: CGFloat = 0
+        var i = msgs.count - 1
+        while i >= 0, i >= msgs.count - 40, covered < fill {
+            changed.formUnion(measure(CollectionOfOne(i)))
+            covered += heights[i] ?? estimate(i)
+            i -= 1
+        }
         if !changed.isEmpty { table.noteHeightOfRows(withIndexesChanged: changed) }
         scrollToBottom(animated: false)
         didInitialScroll = true

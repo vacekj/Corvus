@@ -81,12 +81,23 @@ final class TDClient {
         td.send(id, ["@type": "getOption", "name": "version"])
     }
 
+    /// The receiving thread's stop flag, read on that thread and set on the main one at quit.
+    private final class Receiver: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopping = false
+        let ended = DispatchSemaphore(value: 0)
+        var isStopping: Bool { lock.lock(); defer { lock.unlock() }; return stopping }
+        func stop() { lock.lock(); stopping = true; lock.unlock() }
+    }
+    private static let receiver = Receiver()
+
     /// One thread receives for all clients.
     private static func startReceiver(_ td: TDJSON) {
         guard !receiverStarted else { return }
         receiverStarted = true
+        let receiver = receiver
         let t = Thread {
-            while true {
+            while !receiver.isStopping {
                 guard let o = td.receive(10) else { continue }
                 nonisolated(unsafe) let obj = o
                 DispatchQueue.main.async {
@@ -96,9 +107,21 @@ final class TDClient {
                     }
                 }
             }
+            receiver.ended.signal()
         }
         t.name = "corvus.tdlib"
         t.start()
+    }
+
+    /// At quit: ends the receiving thread before the process exits. TDLib's client manager is a C++ static
+    /// that is destroyed at exit, and a `td_receive` still waiting then read through it: every quit with
+    /// Telegram connected ended in a segmentation fault and a crash report.
+    static func stopReceiving() {
+        guard receiverStarted, let td = TDJSON.shared else { return }
+        receiver.stop()
+        // Any answer (an error for a client that is gone, too) ends the thread's wait.
+        td.send(clients.keys.first ?? 1, ["@type": "getOption", "name": "version"])
+        _ = receiver.ended.wait(timeout: .now() + 2)
     }
 
     private func received(_ o: [String: Any]) {

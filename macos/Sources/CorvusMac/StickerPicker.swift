@@ -97,6 +97,7 @@ struct StickerPicker: View {
             }
         }
         .onAppear {
+            model.telegram.refreshSets() // Telegram is not followed while idle: sets added there show now
             if query.isEmpty { query = initialQuery }
             if packs.isEmpty { model.loadStickerPacks() }
             if model.stickerPackAddPending { adding = true; model.stickerPackAddPending = false }

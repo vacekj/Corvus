@@ -158,13 +158,12 @@ private struct VideoAttachment: View {
     }
 }
 
-/// Animated GIF (NSImageView animates GIF data by itself).
+/// Animated GIF or sticker (NSImageView animates the data by itself), playing only while it can be seen.
 struct AnimatedImage: NSViewRepresentable {
     let data: Data
 
     func makeNSView(context: Context) -> NSImageView {
-        let v = NSImageView()
-        v.animates = true
+        let v = VisibleAnimatingImageView()
         v.imageScaling = .scaleProportionallyUpOrDown
         v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         v.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -184,4 +183,62 @@ struct AnimatedImage: NSViewRepresentable {
         var data: Data
         init(data: Data) { self.data = data }
     }
+}
+
+/// An image view that animates only while someone can see it. NSImageView keeps animating in a hidden view,
+/// scrolled out of sight and in a window that is covered, minimized or on another Space, and each animation
+/// costs about as much there as on screen (measured: 5% of a core for one 480 px GIF). Message rows are kept
+/// when they leave the screen and whole lists when another chat is opened, so every GIF and animated sticker
+/// seen since launch went on playing. Here they play in the active app, in a visible window, on screen.
+final class VisibleAnimatingImageView: NSImageView {
+    private static let all = NSHashTable<VisibleAnimatingImageView>.weakObjects()
+    private static var observing = false
+    private static var pending = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        animates = false
+        Self.all.add(self)
+        Self.observe()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    private static func observe() {
+        guard !observing else { return }
+        observing = true
+        let nc = NotificationCenter.default
+        // Scrolling (a clip view's bounds), windows covered and uncovered, the app in front or not.
+        for name in [NSView.boundsDidChangeNotification, NSWindow.didChangeOcclusionStateNotification,
+                     NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                     NSScrollView.didEndLiveScrollNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { refreshSoon() } }
+        }
+    }
+
+    /// Looks again at which images can be seen, once per pass of the run loop however often it is asked.
+    static func refreshSoon() {
+        guard !pending, all.count > 0 else { return }
+        pending = true
+        DispatchQueue.main.async {
+            pending = false
+            for v in all.allObjects { v.refresh() }
+        }
+    }
+
+    private func refresh() {
+        // The list it scrolls in tells when it scrolls (a clip view posts that only when asked to).
+        if let clip = enclosingScrollView?.contentView, !clip.postsBoundsChangedNotifications {
+            clip.postsBoundsChangedNotifications = true
+        }
+        let on = window.map { $0.occlusionState.contains(.visible) && !$0.isMiniaturized } == true && NSApp.isActive
+            && !isHiddenOrHasHiddenAncestor && !visibleRect.intersection(bounds).isEmpty // not clipped to its bounds by itself
+        if animates != on { animates = on }
+    }
+
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); Self.refreshSoon() }
+    override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); Self.refreshSoon() }
+    override func viewDidHide() { super.viewDidHide(); Self.refreshSoon() }
+    override func viewDidUnhide() { super.viewDidUnhide(); Self.refreshSoon() }
+    override func layout() { super.layout(); Self.refreshSoon() }
 }

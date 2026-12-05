@@ -58,8 +58,21 @@ TUNNEL_TARGET="${CARGO_TARGET_DIR:-$REPO_DIR/signal-backend/target}/call-tunnel"
 TUNNEL_BIN=$(CARGO_TARGET_DIR="$TUNNEL_TARGET" "$REPO_DIR/signal-backend/call-tunnel/scripts/build.sh" | tail -1)
 
 echo "==> Building Swift package"
-swift build -c release --package-path "$MACOS_DIR"
-BIN=$(swift build -c release --package-path "$MACOS_DIR" --show-bin-path)
+# File-by-file release builds (Package.swift) need SwiftPM's native build system: the Swift Build engine,
+# the default since Swift 6.4, plans a whole-module compile and a clean build then stops at "unable to open
+# dependencies file … CorvusCore-primary.d". Without the native one the whole module is optimized at once.
+BUILD_SYSTEM=""
+if [ -z "${CI:-}" ] && [ "${CORVUS_WMO:-}" != "1" ]; then
+    if swift build --help 2>/dev/null | grep -q 'native .*Native Build System'; then
+        BUILD_SYSTEM="--build-system native"
+    elif swift build --help 2>/dev/null | grep -q -- '--build-system'; then
+        export CORVUS_WMO=1
+    fi
+fi
+# shellcheck disable=SC2086
+swift build -c release $BUILD_SYSTEM --package-path "$MACOS_DIR"
+# shellcheck disable=SC2086
+BIN=$(swift build -c release $BUILD_SYSTEM --package-path "$MACOS_DIR" --show-bin-path 2>/dev/null)
 
 APP="$MACOS_DIR/build/Corvus.app"
 echo "==> Assembling $APP"

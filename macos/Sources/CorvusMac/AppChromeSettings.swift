@@ -205,6 +205,7 @@ extension AppModel {
         await Dialogs.info("All data deleted",
                            account.isEmpty ? "Corvus quits now."
                                : "Corvus quits now. If this computer is still listed under Linked devices on your phone, remove it there.")
+        TDClient.stopReceiving()
         exit(0)
     }
 }

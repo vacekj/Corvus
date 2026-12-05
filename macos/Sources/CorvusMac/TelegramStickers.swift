@@ -134,8 +134,42 @@ final class TelegramStickerSync {
         start()
     }
 
+    // MARK: Network
+
+    /// TDLib holds a connection to Telegram and takes every update of the account (each new message in
+    /// each chat) for as long as it thinks there is a network. Corvus needs Telegram only to read sticker
+    /// sets: after `idleSeconds` without a request TDLib is told the network is gone, which closes its
+    /// connections, and the next request brings it back.
+    private static let idleSeconds = 45.0
+    @ObservationIgnored private var networkOn = true
+    @ObservationIgnored private var idleTask: Task<Void, Never>?
+
+    /// The client for a request, with its network on.
+    private func active() -> TDClient? {
+        guard let client else { return nil }
+        if !networkOn {
+            networkOn = true
+            client.send(["@type": "setNetworkType", "type": ["@type": "networkTypeOther"]])
+        }
+        restAfterIdle()
+        return client
+    }
+
+    private func restAfterIdle() {
+        idleTask?.cancel()
+        idleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.idleSeconds))
+            guard !Task.isCancelled, let self, let client = self.client else { return }
+            // Not during sign-in, a download or an import: those end with a request of their own or call again.
+            guard self.isReady, self.inFlight.isEmpty, !self.refreshing, !self.working else { self.restAfterIdle(); return }
+            self.networkOn = false
+            client.send(["@type": "setNetworkType", "type": ["@type": "networkTypeNone"]])
+        }
+    }
+
     private func start() {
         guard client == nil else { return }
+        networkOn = true
         guard let c = TDClient() else {
             login = .failed("The Telegram library is missing from this build.")
             return
@@ -148,7 +182,7 @@ final class TelegramStickerSync {
     /// Signs out of Telegram and forgets its local data (the imported packs stay in Signal).
     func disconnect() {
         UserDefaults.standard.set(false, forKey: Self.connectedKey)
-        guard let client else { login = .off; return }
+        guard let client = active() else { login = .off; return }
         client.send(["@type": "logOut"])
         login = .off
     }
@@ -263,6 +297,7 @@ final class TelegramStickerSync {
                 let me = try? await client.call(["@type": "getMe"])
                 let name = [me?["first_name"] as? String, me?["last_name"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
                 login = .ready(name: name.joined(separator: " "))
+                restAfterIdle()
                 refreshSets()
                 if !queue.isEmpty, !working { working = true; await work() }
             }
@@ -271,6 +306,7 @@ final class TelegramStickerSync {
         case "authorizationStateClosed":
             client.forget()
             self.client = nil
+            idleTask?.cancel()
             if !UserDefaults.standard.bool(forKey: Self.connectedKey) {
                 // Signed out: TDLib's data is of no use any more.
                 try? FileManager.default.removeItem(at: AppPaths.dataDir.appendingPathComponent("telegram", isDirectory: true))
@@ -289,7 +325,7 @@ final class TelegramStickerSync {
 
     /// The installed sets (stickers, masks, custom emoji) and the linked ones, read again from Telegram.
     func refreshSets() {
-        guard let client, isReady, showSets, !refreshing else { return }
+        guard isReady, showSets, !refreshing, let client = active() else { return }
         refreshing = true
         Task {
             defer { refreshing = false }
@@ -312,7 +348,7 @@ final class TelegramStickerSync {
 
     /// A t.me/addstickers link's set: shown with the others (not installed in Telegram).
     func addLink(_ name: String) {
-        guard let client, isReady else { return }
+        guard isReady, let client = active() else { return }
         Task {
             guard let o = try? await client.call(["@type": "searchStickerSet", "name": name]), let set = TelegramStickerSet.parse(o) else {
                 model?.showFlash("Telegram has no sticker set “\(name)”.", seconds: 6)
@@ -352,7 +388,7 @@ final class TelegramStickerSync {
         let file = Self.cacheFile(set.id, index)
         let task = Task<Data?, Never> { @MainActor [weak self] in
             if let d = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: file) }).value { return d }
-            guard let self, let client = self.client, index < set.stickers.count else { return nil }
+            guard let self, index < set.stickers.count, let client = self.active() else { return nil }
             let s = set.stickers[index]
             let main = await self.download(s.fileId, client: client)
             var out = await Self.convert(s, data: main, thumbnail: nil)

@@ -417,6 +417,7 @@ final class AppModel {
     }
 
     func shutdown() {
+        TDClient.stopReceiving()
         agentServer?.stop()
         saveLaunchSnapshot(wait: true)
         cli.stop(wait: 2)
