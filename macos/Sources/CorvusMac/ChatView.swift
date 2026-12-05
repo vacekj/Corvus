@@ -473,6 +473,8 @@ struct MessageRow: View {
         // AppKit text view (and its hover buttons) for every row it passes, which cost most of a frame.
         .onHover { inside in
             if inside && ScrollHold.shared.scrolling { return }
+            // The kept lists of other chats lie under the same pointer: only the chat on screen reacts.
+            if inside, !conversationKey.isEmpty, conversationKey != model.current { return }
             if hovering != inside { hovering = inside }
         }
     }
@@ -480,14 +482,16 @@ struct MessageRow: View {
     /// Quick actions that appear next to the bubble under the pointer (like the Signal desktop client).
     /// Built only under the pointer: a `Menu` is an AppKit pop-up button, and one in every row made
     /// scrolling through long chats drop frames.
+    /// They appear at once. Faded in, the fade never finished in a row's own hosting view: the row asked
+    /// for a new update on every pass of the run loop (some 220 layouts a second) from the first time the
+    /// pointer was over it for as long as its view was kept, on screen or not.
     private var hoverActions: some View {
         ZStack {
             if (hovering || reactionsShown) && model.connected && !message.deleted
-                && !MessageSelection.shared.isActive(conversationKey) { hoverButtons.transition(.opacity) }
+                && !MessageSelection.shared.isActive(conversationKey) { hoverButtons }
         }
         .frame(width: 70, height: 22)
         .padding(.bottom, 6)
-        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 
     private var hoverButtons: some View {
