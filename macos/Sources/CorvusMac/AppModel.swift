@@ -1664,23 +1664,27 @@ final class AppModel {
 
     /// Sends the composer's text and files, or (`sticker`, `files`) just a sticker or just those files without
     /// touching the composer; `chat` sends somewhere else than the open chat (a send that waited for something).
-    func sendMessage(sticker: Attachment? = nil, files sendFiles: [String]? = nil, chat: String? = nil) {
-        let fromComposer = sticker == nil && sendFiles == nil
+    /// Returns the send's task, which answers an error text or nil; nil when nothing was sent.
+    @discardableResult
+    func sendMessage(sticker: Attachment? = nil, files sendFiles: [String]? = nil, text sendText: String? = nil,
+                     chat: String? = nil) -> Task<String?, Never>? {
+        let fromComposer = sticker == nil && sendFiles == nil && sendText == nil
         if !editKey.isEmpty && fromComposer {
             sendEdit(composerText.trimmingCharacters(in: .whitespacesAndNewlines))
-            return
+            return nil
         }
-        let text = fromComposer ? composerText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let text = fromComposer ? composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (sendText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = sendFiles ?? (fromComposer ? pendingFiles : [])
-        guard let key = chat ?? current, let c = chats.convs[key], !(text.isEmpty && files.isEmpty && sticker == nil) else { return }
+        guard let key = chat ?? current, let c = chats.convs[key], !(text.isEmpty && files.isEmpty && sticker == nil) else { return nil }
         guard connected else {
             showFlash("Not connected to Signal.", seconds: 5)
-            return
+            return nil
         }
-        guard !isSendLocked(key) else { return } // message request, blocked chat or left group
+        guard !isSendLocked(key) else { return nil } // message request, blocked chat or left group
         if fromComposer && linkDraft.isPending(for: text) { // the link preview is still loading
             deferSendForLinkPreview()
-            return
+            return nil
         }
         // The reply being written belongs to the open chat.
         let quote = key == current ? replyQuote : Quote(), gifAnalytics = fromComposer ? pendingGifAnalyticsUrl : nil
@@ -1762,21 +1766,21 @@ final class AppModel {
         if !files.isEmpty { showFlash("Sending …", seconds: 120) }
         scrollToMessage(index: chats.convs[key]!.msgs.firstIndex { $0.id == preview.id } ?? 0)
 
-        Task { [p] in
+        return Task { [p] () -> String? in
             var params = p
             if !files.isEmpty { params["attachments"] = await Media.prepareForSending(staged.paths, in: staged.dir) }
             var result: Any?
             var err: String?
             do { result = try await cli.call("send", params) } catch { err = error.localizedDescription }
             try? FileManager.default.removeItem(at: staged.dir)
-            guard let pendingNow = chats.pendingSends[pendingId] else { return }
+            guard let pendingNow = chats.pendingSends[pendingId] else { return err }
 
             if let err, !pendingNow.echoReceived {
                 // Like Signal Desktop: the message stays in the chat, marked failed, with Retry / Delete.
                 if let rec = chats.failPendingSend(pendingId) { persist(rec) }
                 listChanged()
                 showFlash("Sending failed: \(err)", seconds: 8)
-                return
+                return err
             }
 
             clearFlash()
@@ -1792,6 +1796,7 @@ final class AppModel {
             }
             registerGiphyAnalytics(gifAnalytics)
             if pendingGifAnalyticsUrl == gifAnalytics { pendingGifAnalyticsUrl = nil }
+            return nil
         }
     }
 

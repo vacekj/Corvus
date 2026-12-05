@@ -3,7 +3,8 @@ import Foundation
 
 // corvus-agent: read access to Corvus chats for AI agents, as an MCP server (`corvus-agent mcp`) or a CLI.
 // It only relays requests to the running Corvus app over its socket; Corvus asks the user which agent
-// may read which chats and enforces that. Nothing here can send messages or mark chats as read.
+// may read which chats and enforces that. The one thing it can send is a message to the user's own Note to
+// Self (no recipient can be given), once the user allowed that agent to; nothing marks chats as read.
 
 typealias JSON = [String: Any]
 
@@ -13,6 +14,7 @@ usage: corvus-agent <command> [arguments]
   chats [query] [--limit N]             chats this agent may read
   discover [query] [--limit N]          every chat by name (not yet shared ones without content)
   request <chat id or exact name>       ask the user to share a chat
+  note [text] [--attach PATH]...        send to your own Note to Self (nowhere else)
   read <chat> [--limit N] [--before T] [--after T]
                                         messages of a chat (T: ISO date/time or ms)
   search <text> [--chat C] [--limit N]  messages containing text
@@ -143,6 +145,16 @@ let tools: [JSON] = [
         "annotations": ["readOnlyHint": true] as JSON,
     ],
     [
+        "name": "send_note_to_self",
+        "description": "Send a message to the user's own Signal \"Note to Self\" chat (it reaches their phone): text, attachments (images, videos or any files), or both in one message. It cannot send anywhere else. The first time, Corvus asks the user to allow it.",
+        "inputSchema": ["type": "object", "properties": [
+            "text": ["type": "string", "description": "Message text."],
+            "attachments": ["type": "array", "items": ["type": "string"] as JSON,
+                            "description": "Absolute paths of local files to attach: images, videos or any other files (each at most 100 MB)."],
+        ] as JSON] as JSON,
+        "annotations": ["readOnlyHint": false, "destructiveHint": false, "openWorldHint": false] as JSON,
+    ],
+    [
         "name": "search_contacts",
         "description": "Look up Signal contacts (people, not groups) by name or phone number. Returns names, numbers and the id of their direct chat with `shared` telling whether you may read it; request_access asks for one that is not shared.",
         "inputSchema": ["type": "object", "properties": [
@@ -154,7 +166,8 @@ let tools: [JSON] = [
 ]
 
 let toolMethods = ["list_chats": "listChats", "request_access": "requestAccess", "read_chat": "readChat",
-                   "search_messages": "searchMessages", "search_contacts": "searchContacts"]
+                   "search_messages": "searchMessages", "search_contacts": "searchContacts",
+                   "send_note_to_self": "sendNoteToSelf"]
 
 func runMCP() {
     let conn = CorvusConnection()
@@ -174,7 +187,7 @@ func runMCP() {
                 "protocolVersion": p["protocolVersion"] as? String ?? "2025-06-18",
                 "capabilities": ["tools": [:] as JSON] as JSON,
                 "serverInfo": ["name": "corvus", "version": "1.0"] as JSON,
-                "instructions": "Read-only access to the user's Signal chats in the Corvus app. The user decides in Corvus which chats you may read. To read a chat that is not shared with you: find it with list_chats (include_unshared: true, optionally a query), then request_access with its id (the user sees a prompt), then read_chat. Do not quote more of private messages than the task needs.",
+                "instructions": "Read-only access to the user's Signal chats in the Corvus app. The user decides in Corvus which chats you may read. To read a chat that is not shared with you: find it with list_chats (include_unshared: true, optionally a query), then request_access with its id (the user sees a prompt), then read_chat. send_note_to_self sends text and files (images, videos, documents) to the user's own Note to Self; nothing else can be sent. Do not quote more of private messages than the task needs.",
             ] as JSON])
         case "ping":
             send(["jsonrpc": "2.0", "id": id, "result": [:] as JSON])
@@ -208,10 +221,17 @@ func runMCP() {
 func runCLI(_ args: [String]) -> Int32 {
     var positional: [String] = []
     var opts: [String: String] = [:]
+    var attachments: [String] = []
     var i = 1
     while i < args.count {
         let a = args[i]
-        if a.hasPrefix("--"), i + 1 < args.count {
+        if a == "--attach", i + 1 < args.count {
+            // relative paths are taken from the current directory (Corvus needs absolute ones)
+            let path = args[i + 1]
+            attachments.append(path.hasPrefix("/") ? path
+                : URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).standardizedFileURL.path)
+            i += 2
+        } else if a.hasPrefix("--"), i + 1 < args.count {
             opts[String(a.dropFirst(2))] = args[i + 1]
             i += 2
         } else {
@@ -240,6 +260,10 @@ func runCLI(_ args: [String]) -> Int32 {
         method = "searchMessages"; params["query"] = rest
         if let c = opts["chat"] { params["chat"] = c }
     case "contacts": method = "searchContacts"; params["query"] = rest
+    case "note":
+        let text = opts["text"] ?? rest
+        guard !text.isEmpty || !attachments.isEmpty else { FileHandle.standardError.write(Data((usage + "\n").utf8)); return 2 }
+        method = "sendNoteToSelf"; params["text"] = text; params["attachments"] = attachments
     case "whoami": method = "hello"
     default:
         FileHandle.standardError.write(Data((usage + "\n").utf8))

@@ -114,6 +114,10 @@ extension AppModel {
             let key: String? = chat.isEmpty ? nil : try await agentChat(session, chat)
             let q = Unchecked(value: try query(client))
             return await Task.detached { Unchecked(value: q.value.searchMessages(text, chat: key, limit: limit ?? 30)) }.value.value
+        case "sendNoteToSelf":
+            // Text and files to the user's own Note to Self: there is no recipient to choose, whatever is passed.
+            return try await sendNoteToSelf(session, text: jsonString(p["text"]),
+                                            files: jsonArray(p["attachments"]).map(jsonString))
         case "searchContacts":
             return try query(client).searchContacts(jsonString(p["query"]), limit: limit ?? 20)
         default:
@@ -146,6 +150,54 @@ extension AppModel {
             agentAccess.upsert(g)
             return key
         }
+    }
+
+    private func sendNoteToSelf(_ session: AgentSession, text: String, files: [String]) async throws -> JSON {
+        let client = session.client
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !files.isEmpty else { throw AgentError("invalid", "Give a text, attachments, or both.") }
+        for f in files {
+            guard f.hasPrefix("/") else { throw AgentError("invalid", "Attachment paths must be absolute: \(f)") }
+            var dir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: f, isDirectory: &dir), !dir.boolValue else {
+                throw AgentError("invalid", "No such file: \(f)")
+            }
+            let size = ((try? FileManager.default.attributesOfItem(atPath: f))?[.size] as? NSNumber)?.int64Value ?? 0
+            guard size <= Media.maxAttachment else {
+                throw AgentError("invalid", "\((f as NSString).lastPathComponent) is larger than 100 MB, Signal's limit.")
+            }
+        }
+        guard !account.isEmpty else { throw AgentError("unavailable", "Corvus is not linked to a Signal account.") }
+        guard connected else { throw AgentError("unavailable", "Corvus is not connected to Signal.") }
+        // Asked once per agent; the answer is kept (Settings → Agents).
+        switch agentAccess.grant(client.id)?.noteToSelf {
+        case true?: break
+        case false?: throw AgentError("denied", "The user did not allow \(client.name) to send to Note to Self (Corvus Settings → Agents).")
+        case nil:
+            let ok = await agentPrompts.run {
+                if let decided = self.agentAccess.grant(client.id)?.noteToSelf { return decided }
+                return await self.askNoteToSelf(client)
+            }
+            if var g = agentAccess.grant(client.id) {
+                g.noteToSelf = ok
+                agentAccess.upsert(g)
+            }
+            guard ok else { throw AgentError("denied", "The user did not allow \(client.name) to send to Note to Self.") }
+        }
+        chats.ensure(account)
+        guard let task = sendMessage(files: files.isEmpty ? nil : files, text: text, chat: account) else {
+            throw AgentError("failed", "Corvus could not send this.")
+        }
+        if let err = await task.value { throw AgentError("failed", "Sending failed: \(err)") }
+        return ["sent": true, "chat": "Note to Self", "attachments": files.count] as JSON
+    }
+
+    func askNoteToSelf(_ client: AgentClient) async -> Bool {
+        let state = AgentRequestState(client: client, choices: [])
+        state.chatTitle = "Note to Self"
+        state.sending = true
+        await AgentPanel.present(AgentChatPrompt(state: state), size: NSSize(width: 400, height: 150), state: state)
+        return state.decision == true
     }
 
     // MARK: Prompts
@@ -185,6 +237,8 @@ final class AgentRequestState {
     var contacts = true
     var filter = ""
     var chatTitle = ""
+    /// The prompt asks to send (to Note to Self), not to read.
+    var sending = false
     var decision: Bool?
     @ObservationIgnored var finish: () -> Void = {}
 
@@ -345,7 +399,9 @@ struct AgentChatPrompt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            AgentHeader(client: state.client, title: "\(state.client.name) wants to read “\(state.chatTitle)”")
+            AgentHeader(client: state.client, title: state.sending
+                        ? "\(state.client.name) wants to send messages to your “\(state.chatTitle)”"
+                        : "\(state.client.name) wants to read “\(state.chatTitle)”")
             Spacer(minLength: 0)
             HStack {
                 Spacer()

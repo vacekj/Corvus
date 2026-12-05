@@ -89,6 +89,8 @@ private struct AgentGrantRow: View {
                     .popover(isPresented: $picking) { AgentChatPicker(grant: grant) }
             }
             Toggle("Look up contacts", isOn: binding(\.contacts))
+            Toggle("Send to Note to Self", isOn: Binding(get: { (model.agentAccess.grant(grant.id) ?? grant).noteToSelf == true },
+                                                       set: { v in update { $0.noteToSelf = v } }))
         }
         .padding(.vertical, 4)
     }

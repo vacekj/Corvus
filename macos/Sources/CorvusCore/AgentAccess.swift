@@ -14,6 +14,8 @@ public struct AgentGrant: Codable, Equatable, Identifiable, Sendable {
     public var allChats: Bool
     public var chats: [String]
     public var contacts: Bool
+    /// May send messages to the user's own Note to Self (and nowhere else): nil until the user was asked.
+    public var noteToSelf: Bool?
     public var added: Date
     public var lastUsed: Date?
 
