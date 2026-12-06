@@ -1687,7 +1687,9 @@ final class AppModel {
             return nil
         }
         // The reply being written belongs to the open chat.
-        let quote = key == current ? replyQuote : Quote(), gifAnalytics = fromComposer ? pendingGifAnalyticsUrl : nil
+        // (A message sent for someone else, an agent's note or a sticker sent as a picture, is no reply.)
+        let usesReply = key == current && (fromComposer || sticker != nil)
+        let quote = usesReply ? replyQuote : Quote(), gifAnalytics = fromComposer ? pendingGifAnalyticsUrl : nil
         let voiceNote = voiceNoteNext && fromComposer
         if fromComposer { voiceNoteNext = false }
         // View Once: exactly one photo or video, no text (like the official clients).
@@ -1761,7 +1763,7 @@ final class AppModel {
             pendingFiles = []
             linkDraft.reset()
         }
-        if key == current { replyQuote = Quote() }
+        if usesReply { replyQuote = Quote() }
         composerTypingReset()
         if !files.isEmpty { showFlash("Sending …", seconds: 120) }
         scrollToMessage(index: chats.convs[key]!.msgs.firstIndex { $0.id == preview.id } ?? 0)

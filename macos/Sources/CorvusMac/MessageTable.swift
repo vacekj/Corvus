@@ -588,7 +588,9 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         }
     }
 
-    private var contextMonitor: Any?
+    nonisolated(unsafe) private var contextMonitor: Any?
+
+    deinit { if let m = contextMonitor { NSEvent.removeMonitor(m) } }
 
     /// A right click (or control-click) on a message of the list on screen opens its menu with the
     /// reaction bar; on text the user selected, the text's own menu.

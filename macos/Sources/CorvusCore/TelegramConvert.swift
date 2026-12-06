@@ -99,17 +99,23 @@ public enum RLottie {
 
 /// One Telegram sticker in Signal's format (off the main thread).
 public enum TelegramStickerConverter {
+    /// Renders a Lottie animation (JSON; `still`: only its middle frame). In-process rlottie by default; the
+    /// app renders in its helper process instead, since the animations come from other people.
+    nonisolated(unsafe) public static var lottieRenderer: (Data, Bool) -> (images: [CGImage], delays: [Double])? = { json, still in
+        RLottie.render(json: json, still: still)
+    }
+
     public static func convert(_ s: TelegramStickerSet.Sticker, data: Data?, thumbnail: Data?) -> StickerImageConverter.Output? {
         switch s.format {
         case .webp:
             if let data, let out = try? StickerImageConverter.convert(data) { return out }
         case .tgs:
             if let data, let json = Gzip.decompress(data) {
-                if let r = RLottie.render(json: json), let out = try? StickerImageConverter.convert(images: r.images, delays: r.delays) {
+                if let r = lottieRenderer(json, false), let out = try? StickerImageConverter.convert(images: r.images, delays: r.delays) {
                     return out
                 }
                 // Too big as an animation: its middle frame.
-                if let r = RLottie.render(json: json, still: true), let out = try? StickerImageConverter.convert(images: r.images) {
+                if let r = lottieRenderer(json, true), let out = try? StickerImageConverter.convert(images: r.images) {
                     return out
                 }
             }

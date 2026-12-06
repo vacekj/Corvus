@@ -1,5 +1,7 @@
+import CoreGraphics
 import Darwin
 import Foundation
+import ImageIO
 
 // corvus-telegram: TDLib (libtdjson) in a process of its own, for Corvus's Telegram sticker packs.
 // Corvus writes TDLib requests to stdin as JSON lines and reads answers and updates from stdout. A fault in
@@ -17,6 +19,59 @@ func fail(_ message: String) -> Never {
 }
 
 let exeDir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
+
+// `corvus-telegram lottie <animation.json> <output folder> <still: 0|1>`: renders a Telegram animated sticker
+// with rlottie, 512 px square, up to 2.9 s at about 15 frames a second (or only the middle frame), as
+// 0000.png … and delays.txt in the folder. A sticker that crashes rlottie ends only this process.
+if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "lottie" {
+    renderLottie(json: CommandLine.arguments[2], out: CommandLine.arguments[3], still: CommandLine.arguments[4] == "1")
+}
+
+func renderLottie(json: String, out: String, still: Bool) -> Never {
+    typealias FromData = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>) -> OpaquePointer?
+    typealias TotalFrame = @convention(c) (OpaquePointer) -> Int
+    typealias FrameRate = @convention(c) (OpaquePointer) -> Double
+    typealias Render = @convention(c) (OpaquePointer, Int, UnsafeMutablePointer<UInt32>, Int, Int, Int) -> Void
+    let path = ProcessInfo.processInfo.environment["CORVUS_RLOTTIE"].flatMap { $0.isEmpty ? nil : $0 }
+        ?? exeDir.appendingPathComponent("../Frameworks/librlottie.0.dylib").standardized.path
+    guard let h = dlopen(path, RTLD_NOW | RTLD_LOCAL),
+          let a = dlsym(h, "lottie_animation_from_data"), let c = dlsym(h, "lottie_animation_get_totalframe"),
+          let d = dlsym(h, "lottie_animation_get_framerate"), let e = dlsym(h, "lottie_animation_render"),
+          let text = try? String(contentsOfFile: json, encoding: .utf8) else { fail("cannot render") }
+    let fromData = unsafeBitCast(a, to: FromData.self), totalFrame = unsafeBitCast(c, to: TotalFrame.self)
+    let frameRate = unsafeBitCast(d, to: FrameRate.self), render = unsafeBitCast(e, to: Render.self)
+    guard let anim = text.withCString({ t in "k".withCString { k in "".withCString { fromData(t, k, $0) } } }) else { fail("not an animation") }
+    let total = totalFrame(anim), rate = frameRate(anim), side = 512
+    guard total > 0, rate > 0 else { fail("empty animation") }
+    let frames: [Int], delay: Double
+    if still {
+        frames = [total / 2]
+        delay = 0
+    } else {
+        let step = max(1, Int((rate / 15).rounded()))
+        frames = Array(stride(from: 0, to: min(total, Int(2.9 * rate)), by: step))
+        delay = Double(step) / rate
+    }
+    var buffer = [UInt32](repeating: 0, count: side * side)
+    for (n, f) in frames.enumerated() {
+        for i in buffer.indices { buffer[i] = 0 }
+        buffer.withUnsafeMutableBufferPointer { render(anim, f, $0.baseAddress!, side, side, side * 4) }
+        let data = buffer.withUnsafeBytes { Data($0) }
+        guard let provider = CGDataProvider(data: data as CFData),
+              let img = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue
+                                                         | CGImageAlphaInfo.premultipliedFirst.rawValue),
+                                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent),
+              let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out).appendingPathComponent(String(format: "%04d.png", n)) as CFURL,
+                                                         "public.png" as CFString, 1, nil) else { fail("cannot write") }
+        CGImageDestinationAddImage(dest, img, nil)
+        guard CGImageDestinationFinalize(dest) else { fail("cannot write") }
+    }
+    try? Array(repeating: String(delay), count: frames.count).joined(separator: "\n")
+        .write(toFile: URL(fileURLWithPath: out).appendingPathComponent("delays.txt").path, atomically: true, encoding: .utf8)
+    _exit(0)
+}
 let libPath = ProcessInfo.processInfo.environment["CORVUS_TDJSON"].flatMap { $0.isEmpty ? nil : $0 }
     ?? exeDir.appendingPathComponent("../Frameworks/libtdjson.1.8.71.dylib").standardized.path
 guard let lib = dlopen(libPath, RTLD_NOW | RTLD_LOCAL) else { fail("cannot load \(libPath)") }

@@ -50,7 +50,8 @@ struct StickerPicker: View {
     private var packs: [Source] {
         let telegram = model.telegram
         let fromTelegram = telegram.signalPackIds
-        let showTelegram = UserDefaults.standard.object(forKey: TelegramStickerSync.showSetsKey) as? Bool ?? true
+        // Only while signed in: their pictures come from Telegram until each was shown once.
+        let showTelegram = (UserDefaults.standard.object(forKey: TelegramStickerSync.showSetsKey) as? Bool ?? true) && telegram.isReady
         return model.stickerPacks.filter { !fromTelegram.contains($0.id) }.map(Source.signal)
             + (showTelegram ? telegram.sets.filter { !$0.stickers.isEmpty }.map(Source.telegram) : [])
     }

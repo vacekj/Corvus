@@ -15,6 +15,39 @@ enum TelegramHelper {
     static var library: String? { TelegramLibs.path("libtdjson.1.8.71.dylib") }
 
     static var available: Bool { executable != nil && library != nil }
+
+    /// Lottie animations are rendered by the helper too (`corvus-telegram lottie`): they come from other
+    /// people, and a fault in rlottie must not end Corvus. Set once at launch.
+    static func renderLottieInHelper() {
+        guard let exe = executable, let rlottie = TelegramLibs.path("librlottie.0.dylib") else { return }
+        TelegramStickerConverter.lottieRenderer = { json, still in
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("corvus-lottie-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try json.write(to: dir.appendingPathComponent("in.json"))
+            } catch { return nil }
+            let p = Process()
+            p.executableURL = exe
+            p.arguments = ["lottie", dir.appendingPathComponent("in.json").path, dir.path, still ? "1" : "0"]
+            p.environment = ["CORVUS_RLOTTIE": rlottie]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do { try p.run() } catch { return nil }
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else { return nil }
+            let delays = ((try? String(contentsOf: dir.appendingPathComponent("delays.txt"), encoding: .utf8)) ?? "")
+                .split(separator: "\n").compactMap { Double($0) }
+            var images: [CGImage] = []
+            for i in 0..<delays.count {
+                let url = dir.appendingPathComponent(String(format: "%04d.png", i))
+                guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+                images.append(img)
+            }
+            return images.isEmpty ? nil : (images, delays)
+        }
+    }
 }
 
 struct TelegramError: Error, LocalizedError {
@@ -28,6 +61,7 @@ struct TelegramError: Error, LocalizedError {
 final class TDClient {
     private let process = Process()
     private let input: FileHandle
+    private let output: FileHandle
     private var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var counter = 0
     private var buffer = Data()
@@ -46,8 +80,11 @@ final class TDClient {
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         input = stdin.fileHandleForWriting
-        stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
+        output = stdout.fileHandleForReading
+        output.readabilityHandler = { [weak self] h in
             let chunk = h.availableData
+            // End of file: FileHandle would go on calling with nothing.
+            if chunk.isEmpty { h.readabilityHandler = nil; return }
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.read(chunk) } }
         }
         process.terminationHandler = { [weak self] _ in
@@ -70,6 +107,7 @@ final class TDClient {
     }
 
     private func ended() {
+        output.readabilityHandler = nil
         Self.all[ObjectIdentifier(self)] = nil
         cancelAll()
         if !closed { onExit() }

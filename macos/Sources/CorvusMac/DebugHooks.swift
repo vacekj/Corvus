@@ -180,6 +180,7 @@ enum DebugHooks {
             // telegram-convert <webp|tgs|webm> <input file> <output png>: one Telegram sticker in Signal's format
             let a = arg.split(separator: " ").map(String.init)
             guard a.count == 3, let data = FileManager.default.contents(atPath: a[1]) else { break }
+            _ = model.telegram // the helper renders Lottie, as in use
             let format: TelegramStickerSet.Format = a[0] == "tgs" ? .tgs : a[0] == "webm" ? .webm : .webp
             let s = TelegramStickerSet.Sticker(fileId: 0, emoji: "🙂", format: format, thumbnailFileId: nil, thumbnailIsStill: false)
             Task.detached {
