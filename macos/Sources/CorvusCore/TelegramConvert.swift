@@ -10,6 +10,13 @@ public enum TelegramLibs {
     /// Development and tests: another folder to look in.
     nonisolated(unsafe) public static var extraDirectory: URL?
 
+    /// Where library `name` is, if anywhere.
+    public static func path(_ name: String) -> String? {
+        let candidates = [Bundle.main.privateFrameworksURL?.appendingPathComponent(name), extraDirectory?.appendingPathComponent(name),
+                          devDir.appendingPathComponent(name)]
+        return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }?.path
+    }
+
     public static func open(_ name: String) -> UnsafeMutableRawPointer? {
         let candidates = [Bundle.main.privateFrameworksURL?.appendingPathComponent(name), extraDirectory?.appendingPathComponent(name),
                           devDir.appendingPathComponent(name)]

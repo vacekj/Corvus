@@ -105,7 +105,7 @@ final class TelegramStickerSync {
     }
 
     var isReady: Bool { if case .ready = login { true } else { false } }
-    static var librariesAvailable: Bool { TDJSON.shared != nil }
+    static var librariesAvailable: Bool { TelegramHelper.available }
 
     // MARK: Connecting
 
@@ -177,6 +177,26 @@ final class TelegramStickerSync {
         login = .starting
         client = c
         c.onUpdate = { [weak self] in self?.update($0) }
+        c.onExit = { [weak self] in self?.helperEnded() }
+    }
+
+    @ObservationIgnored private var restarts: [Date] = []
+
+    /// TDLib's process ended by itself (a fault in TDLib): Corvus goes on, and Telegram starts again, a few
+    /// times an hour at most.
+    private func helperEnded() {
+        Self.log.error("the Telegram process ended unexpectedly")
+        client = nil
+        restarts = restarts.filter { $0.timeIntervalSinceNow > -3600 } + [Date()]
+        guard UserDefaults.standard.bool(forKey: Self.connectedKey), restarts.count <= 5 else {
+            login = .failed("Telegram stopped working. Connect again to retry.")
+            return
+        }
+        login = .starting
+        Task {
+            try? await Task.sleep(for: .seconds(Double(restarts.count) * 3))
+            if client == nil { start() }
+        }
     }
 
     /// Signs out of Telegram and forgets its local data (the imported packs stay in Signal).

@@ -233,7 +233,7 @@ enum DebugHooks {
         case "telegram-pause": model.telegram.debugPause(Double(arg) ?? 0) // seconds of Signal's limit; 0 lifts it
         case "telegram-libs":
             // telegram-libs: whether TDLib and rlottie load
-            let v = TDJSON.shared?.execute(["@type": "getOption", "name": "version"])?["value"] as? String ?? "missing"
+            let v = TelegramHelper.available ? "helper" : "missing"
             FileHandle.standardError.write(Data("debug: tdlib=\(v) rlottie=\(RLottie.available)\n".utf8))
         case "reaction-bar":
             // reaction-bar <png>: the context menu's reaction bar, with 👍 as the own reaction

@@ -23,6 +23,7 @@ let package = Package(
     products: [
         .executable(name: "corvus", targets: ["CorvusMac"]),
         .executable(name: "corvus-agent", targets: ["CorvusAgent"]),
+        .executable(name: "corvus-telegram", targets: ["CorvusTelegram"]),
     ],
     targets: [
         .systemLibrary(name: "CHistoryStore", path: "Sources/CHistoryStore"),
@@ -48,6 +49,8 @@ let package = Package(
         ),
         // MCP server / CLI for AI agents: relays to the running app (AgentServer.swift), links nothing else.
         .executableTarget(name: "CorvusAgent"),
+        // TDLib in a process of its own (Telegram sticker packs): its faults cannot end the app.
+        .executableTarget(name: "CorvusTelegram"),
         .testTarget(
             name: "CorvusCoreTests",
             dependencies: ["CorvusCore"]
