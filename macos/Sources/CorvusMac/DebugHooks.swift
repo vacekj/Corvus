@@ -99,6 +99,7 @@ enum DebugHooks {
             let lines = (item?.types ?? []).map { "\($0.rawValue) \(item?.data(forType: $0)?.count ?? 0)" }
             try? (lines.joined(separator: "\n") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "snapshot": snapshot(to: arg)
+        case "table-dump": try? MessageTableController.debugDump().write(toFile: arg, atomically: true, encoding: .utf8)
         case "window-size":
             // window-size <width>x<height>: resizes the main window (keeps its top left corner)
             let wh = arg.split(separator: "x").compactMap { Double($0) }
@@ -209,6 +210,26 @@ enum DebugHooks {
                     if now != last { FileHandle.standardError.write(Data("debug: telegram login \(now.prefix(80))\n".utf8)); last = now }
                     try? await Task.sleep(for: .milliseconds(500))
                 }
+            }
+        case "settings-tab":
+            // settings-tab <name> <png>: one tab of Settings (general, appearance, chats, notifications,
+            // privacy, agents, telegram, profile, advanced)
+            let a = arg.split(separator: " ").map(String.init)
+            guard a.count == 2 else { break }
+            let views: [String: AnyView] = [
+                "general": AnyView(GeneralSettings()), "appearance": AnyView(AppearanceSettings()),
+                "chats": AnyView(ChatFolderSettings()), "notifications": AnyView(NotificationSettingsView()),
+                "privacy": AnyView(PrivacySettingsView()), "agents": AnyView(AgentSettings()),
+                "telegram": AnyView(TelegramSettings()), "profile": AnyView(ProfileEditor()), "advanced": AnyView(AdvancedSettings()),
+            ]
+            guard let v = views[a[0]] else { break }
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+            w.alphaValue = 0
+            w.contentView = NSHostingView(rootView: v.environment(model).font(TypeScale.body))
+            w.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                write(w, a[1])
+                w.orderOut(nil)
             }
         case "telegram-settings":
             // telegram-settings <png>: Settings → Telegram as it is now

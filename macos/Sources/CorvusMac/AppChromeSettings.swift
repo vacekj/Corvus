@@ -86,7 +86,7 @@ private struct ProxySection: View {
                 .onSubmit { if normalized != nil && target != saved { apply(target) } }
             if enabled && normalized == nil && !address.isEmpty {
                 Text("Enter a host name, host:port or a signal.tube link.").font(TypeScale.caption).foregroundStyle(.red)
-            } else {
+            } else if enabled {
                 Text("Signal TLS proxies only, the kind the Signal apps use. HTTP and SOCKS proxies are not supported.")
                     .font(TypeScale.caption).foregroundStyle(.secondary)
             }

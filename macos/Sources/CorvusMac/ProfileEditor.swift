@@ -85,7 +85,7 @@ struct ProfileEditor: View {
                 TextField("First name", text: $given, prompt: Text("Required"))
                 TextField("Last name", text: $family, prompt: Text("Optional"))
             }
-            Section("About") {
+            Section {
                 HStack(spacing: 8) {
                     Button { emojiShown = true } label: {
                         Group {
@@ -114,15 +114,19 @@ struct ProfileEditor: View {
                     TextField("About", text: $about, prompt: Text("Write a few words about yourself"))
                         .labelsHidden()
                 }
-            }
-            HStack {
-                if let status { Text(status.text).foregroundStyle(status.error ? .red : .secondary).font(TypeScale.callout) }
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                Button("Revert") { fill(from: saved) }.disabled(!dirty || busy)
-                Button("Save", action: saveProfile)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!dirty || busy || given.trimmingCharacters(in: .whitespaces).isEmpty)
+            } header: {
+                Text("About")
+            } footer: {
+                // Saves the name and the about text: under the boxes, not in a box of its own.
+                HStack {
+                    if let status { Text(status.text).foregroundStyle(status.error ? .red : .secondary).font(TypeScale.callout) }
+                    Spacer()
+                    if busy { ProgressView().controlSize(.small) }
+                    Button("Revert") { fill(from: saved) }.disabled(!dirty || busy)
+                    Button("Save", action: saveProfile)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!dirty || busy || given.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
             usernameSection
         }

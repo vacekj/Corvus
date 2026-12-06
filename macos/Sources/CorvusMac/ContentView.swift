@@ -122,7 +122,7 @@ private struct ChatHeader: View {
                 HStack(spacing: 6) {
                     if let typing = model.typingLabel(c.key) {
                         Text(typing).foregroundStyle(Theme.signalBlue)
-                    } else if c.isGroup { Text("Group") } else if !detail.isEmpty { Text(detail) }
+                    } else if c.isGroup { Text(model.groupSubtitle(c.key)) } else if !detail.isEmpty { Text(detail) }
                     if c.expirationSeconds > 0 {
                         Label(AppModel.expirationChoices.first { $0.1 == c.expirationSeconds }?.0 ?? "\(c.expirationSeconds) s",
                               systemImage: "timer")

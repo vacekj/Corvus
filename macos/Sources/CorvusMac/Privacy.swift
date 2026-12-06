@@ -48,8 +48,6 @@ struct PrivacySettingsView: View {
             Section("Messages") {
                 Toggle("Send read receipts", isOn: $p.readReceipts)
                 Toggle("Send typing indicators", isOn: $p.typingIndicators)
-                Text("Never sent for message requests you have not accepted or to blocked people.")
-                    .font(TypeScale.caption).foregroundStyle(.secondary)
             }
             AccountPrivacySections()
         }

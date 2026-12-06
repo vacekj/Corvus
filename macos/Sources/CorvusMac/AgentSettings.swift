@@ -85,7 +85,7 @@ private struct AgentGrantRow: View {
                             .iconHelp("Remove access to this chat")
                     }
                 }
-                Button("Choose Chats …") { picking = true }
+                Button("Choose chats …") { picking = true }
                     .popover(isPresented: $picking) { AgentChatPicker(grant: grant) }
             }
             Toggle("Look up contacts", isOn: binding(\.contacts))
@@ -101,8 +101,11 @@ private struct AgentGrantRow: View {
         return parts.joined(separator: " · ")
     }
 
+    /// The chat's name: a group without messages yet is named from the roster, never by its id.
     private func title(_ key: String) -> String {
-        model.agentChatChoices().first { $0.key == key }?.title ?? model.displayName(key)
+        let q = AgentQuery(state: model.chats, roster: model.roster, grant: AgentGrant(id: "", name: ""))
+        let c = model.chats.convs[key] ?? Conversation(key: key, title: model.roster.groups[key]?.name ?? "", isGroup: key.hasPrefix("g:"))
+        return q.chatTitle(c)
     }
 
     private func update(_ change: (inout AgentGrant) -> Void) {

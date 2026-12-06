@@ -99,20 +99,22 @@ struct ComposerArea: View {
                 }
                 if !canSend && model.editKey.isEmpty {
                     Button { model.startRecording() } label: {
-                        Image(systemName: "mic").font(.system(size: 17)).frame(width: 30, height: 34)
+                        Image(systemName: "mic").font(.system(size: 17)).frame(width: 32, height: 34)
                     }
                     .iconHelp("Record a voice message")
                 }
-                Button { model.sendMessage() } label: {
-                    Image(systemName: model.editKey.isEmpty ? "arrow.up" : "checkmark")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(canSend ? Theme.signalBlue : Color.secondary.opacity(0.35)))
+                // With nothing to send the microphone stands in its place, as in Signal.
+                if canSend || !model.editKey.isEmpty {
+                    Button { model.sendMessage() } label: {
+                        Image(systemName: model.editKey.isEmpty ? "arrow.up" : "checkmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(canSend ? Theme.signalBlue : Color.secondary.opacity(0.35)))
+                    }
+                    .iconHelp(model.editKey.isEmpty ? "Send" : "Save edit", tooltip: model.editKey.isEmpty ? "Send (Return)" : "Save edit (Return)")
+                    .disabled(!canSend)
                 }
-                .iconHelp(model.editKey.isEmpty ? "Send" : "Save edit", tooltip: model.editKey.isEmpty ? "Send (Return)" : "Save edit (Return)")
-                .disabled(!canSend)
-                .animation(.easeOut(duration: 0.15), value: canSend)
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)

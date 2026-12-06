@@ -120,7 +120,7 @@ private struct ChatPopupContent: View {
                 if let typing = model.typingLabel(c.key) {
                     Text(typing).font(TypeScale.caption).foregroundStyle(Theme.signalBlue).lineLimit(1)
                 } else if c.isGroup {
-                    Text("Group").font(TypeScale.caption).foregroundStyle(.secondary)
+                    Text(model.groupSubtitle(c.key)).font(TypeScale.caption).foregroundStyle(.secondary)
                 }
             }
         }

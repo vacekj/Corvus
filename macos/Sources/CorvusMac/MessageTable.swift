@@ -315,6 +315,20 @@ final class MessageTableController: NSObject, NSTableViewDataSource, NSTableView
         Self.all.add(self)
     }
 
+    #if DEBUG
+    /// Development: each row of the open chat's list: its height in the table, the height its content was
+    /// laid out at (and width), and the table's row rect.
+    static func debugDump() -> String {
+        guard let c = all.allObjects.first(where: { $0.key == $0.model?.current && $0.table != nil }), let table = c.table else { return "no table" }
+        var out = "width \(c.width) measuredWidth \(c.measuredWidth)\n"
+        for i in 0..<c.msgs.count {
+            let cell = c.cells[c.msgs[i].id]
+            out += "\(i) h=\(c.heights[i].map { "\($0)" } ?? "nil") est=\(c.estimates[i].map { "\($0)" } ?? "nil") fit=\(cell?.fittedHeight ?? -1)@\(cell?.fittedWidth ?? -1) rect=\(table.rect(ofRow: i).height) frame=\(cell?.frame.size.height ?? -1) shape=\(c.shapes[i].grouping)\n"
+        }
+        return out
+    }
+    #endif
+
     /// Keeps the row views of all lists under the total: lists not on screen keep only their shown rows.
     private func trimOtherLists() {
         var total = 0

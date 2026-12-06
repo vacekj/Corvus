@@ -22,7 +22,7 @@ struct SettingsView: View {
 
 // MARK: - General
 
-private struct GeneralSettings: View {
+struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @AppStorage(MessageInput.spellCheckKey) private var spellCheck = false
     @State private var giphyKey: String?
@@ -63,7 +63,7 @@ private struct GeneralSettings: View {
 
 // MARK: - Appearance
 
-private struct AppearanceSettings: View {
+struct AppearanceSettings: View {
     @Environment(AppModel.self) private var model
     @State private var a = Appearance()
     @State private var loaded = false
@@ -97,7 +97,6 @@ private struct AppearanceSettings: View {
             HStack {
                 Button("Reset to defaults") { a = Appearance() }
                 Spacer()
-                Text("Untouched colours follow the light or dark system appearance.").font(TypeScale.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -134,7 +133,7 @@ private struct AppearanceSettings: View {
 
 // MARK: - Notifications
 
-private struct NotificationSettingsView: View {
+struct NotificationSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var n = NotificationSettings()
     @State private var loaded = false
@@ -177,8 +176,6 @@ private struct NotificationSettingsView: View {
                     Button("Test") { soundError = model.sound.play(n) }
                     if let soundError { Text(soundError).font(TypeScale.caption).foregroundStyle(.red) }
                 }
-                Text("Muted chats (right-click a chat) and the chat you are looking at never alert.")
-                    .font(TypeScale.caption).foregroundStyle(.secondary)
             }
             Section("Menu bar") {
                 Toggle("Show icon in the menu bar", isOn: $n.trayIcon)

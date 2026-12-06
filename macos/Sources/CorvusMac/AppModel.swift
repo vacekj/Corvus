@@ -1045,6 +1045,11 @@ final class AppModel {
     var totalUnread: Int { chats.unreadTotal(now: nowMs()) } // muted chats do not count
 
     func displayName(_ key: String) -> String { chats.displayName(key) }
+    /// Under a group's name: how many members it has, once the group's details are known.
+    func groupSubtitle(_ key: String) -> String {
+        let n = roster.groups[key]?.members.count ?? 0
+        return n == 0 ? "Group" : "\(n) member\(n == 1 ? "" : "s")"
+    }
     /// `chats.senderName`, reading `chats` only when the message came without a name: a message row that
     /// reads it is drawn again whenever any chat changes (a message elsewhere while scrolling).
     func senderName(_ m: Message) -> String {

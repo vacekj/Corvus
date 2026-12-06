@@ -168,7 +168,7 @@ struct WallpaperPicker: View {
     var defaultTitle: String?
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 34, maximum: 40), spacing: 8)], alignment: .leading, spacing: 8) {
+        BalancedRows(spacing: 8) {
             if let defaultTitle {
                 swatch(id: "", title: defaultTitle) { Image(systemName: "arrow.uturn.backward").foregroundStyle(.secondary) }
                 swatch(id: Wallpaper.noneId, title: "None") { Image(systemName: "slash.circle").foregroundStyle(.secondary) }
@@ -197,6 +197,42 @@ struct WallpaperPicker: View {
         .help(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selection == id ? .isSelected : [])
+    }
+}
+
+/// Equal-size items in rows of even length (15 in two rows: 8 and 7, never 14 and a lone 1).
+struct BalancedRows: Layout {
+    var spacing: CGFloat = 8
+
+    private func grid(_ width: CGFloat?, _ item: CGSize, _ n: Int) -> (perRow: Int, rows: Int) {
+        guard n > 0 else { return (1, 0) }
+        let fit = width.map { max(1, Int(($0 + spacing) / (item.width + spacing))) } ?? n
+        let rows = (n + fit - 1) / fit
+        return ((n + rows - 1) / rows, rows)
+    }
+
+    private func item(_ subviews: Subviews) -> CGSize {
+        subviews.reduce(.zero) { s, v in
+            let d = v.sizeThatFits(.unspecified)
+            return CGSize(width: max(s.width, d.width), height: max(s.height, d.height))
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let it = item(subviews)
+        let g = grid(proposal.width, it, subviews.count)
+        let w = CGFloat(g.perRow) * it.width + CGFloat(max(0, g.perRow - 1)) * spacing
+        return CGSize(width: proposal.width ?? w, height: CGFloat(g.rows) * it.height + CGFloat(max(0, g.rows - 1)) * spacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let it = item(subviews)
+        let g = grid(bounds.width, it, subviews.count)
+        for (i, v) in subviews.enumerated() {
+            let x = bounds.minX + CGFloat(i % g.perRow) * (it.width + spacing)
+            let y = bounds.minY + CGFloat(i / g.perRow) * (it.height + spacing)
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(it))
+        }
     }
 }
 
