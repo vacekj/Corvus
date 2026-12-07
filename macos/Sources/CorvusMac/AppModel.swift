@@ -89,6 +89,9 @@ final class AppModel {
     var connected = false
     var statusText = "Not connected"
     var flash: String?              // transient status bar message
+    var sendErrors: [String: String] = [:] // failed message id → why, as the user reads it
+    var captchaChallenge: String?   // Signal asked for proof (a captcha) before more sends: its token
+    @ObservationIgnored var awaitingCaptcha: [String: String] = [:] // message id → chat, sent again once solved
     var version = ""                // of corvus-signal, e.g. "0.1.0"
     var historyProtectionMode = ""  // "keychain" | "passphrase"
     var historyReady = false
@@ -1773,6 +1776,7 @@ final class AppModel {
         if !files.isEmpty { showFlash("Sending …", seconds: 120) }
         scrollToMessage(index: chats.convs[key]!.msgs.firstIndex { $0.id == preview.id } ?? 0)
 
+        let previewId = preview.id
         return Task { [p] () -> String? in
             var params = p
             if !files.isEmpty { params["attachments"] = await Media.prepareForSending(staged.paths, in: staged.dir) }
@@ -1786,7 +1790,7 @@ final class AppModel {
                 // Like Signal Desktop: the message stays in the chat, marked failed, with Retry / Delete.
                 if let rec = chats.failPendingSend(pendingId) { persist(rec) }
                 listChanged()
-                showFlash("Sending failed: \(err)", seconds: 8)
+                noteSendFailure(err, messageId: previewId, chat: key)
                 return err
             }
 

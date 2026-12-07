@@ -83,6 +83,9 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { model.messageInfoId != nil }, set: { if !$0 { model.messageInfoId = nil } })) {
             if let id = model.messageInfoId { MessageInfoSheet(messageId: id) }
         }
+        .sheet(isPresented: Binding(get: { model.captchaChallenge != nil }, set: { if !$0 { model.captchaChallenge = nil } })) {
+            if let token = model.captchaChallenge { CaptchaSheet(challenge: token) }
+        }
         .sheet(isPresented: $model.galleryShown) { MediaGallerySheet() }
         .sheet(isPresented: $model.storiesShown) { StoriesSheet() }
         .sheet(isPresented: Binding(get: { model.importProgress != nil }, set: { if !$0 { model.importProgress = nil } })) {

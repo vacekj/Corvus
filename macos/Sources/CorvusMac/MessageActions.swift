@@ -63,6 +63,39 @@ extension AppModel {
 
     // MARK: - Failed sends
 
+    /// A send failed: the reason is kept for its "Failed to send" badge and shown. When Signal wants a captcha
+    /// first, the captcha sheet comes up and the message is sent again once it is solved.
+    func noteSendFailure(_ error: String, messageId: String, chat: String) {
+        let text = SendFailure.describe(error)
+        sendErrors[messageId] = text
+        if let token = SendFailure.challengeToken(error) {
+            awaitingCaptcha[messageId] = chat
+            if captchaChallenge == nil { captchaChallenge = token }
+        }
+        showFlash("Not sent: \(text)", seconds: 8)
+    }
+
+    /// Sends a solved captcha for `challenge`; nil once Signal accepted it, else why not.
+    func submitCaptcha(_ captcha: String, challenge: String) async -> String? {
+        do {
+            _ = try await cli.call("submitRateLimitChallenge", ["challenge": challenge, "captcha": captcha])
+        } catch {
+            return SendFailure.describe(error.localizedDescription)
+        }
+        captchaSolved()
+        showFlash("Thanks. Sending again …", seconds: 4)
+        return nil
+    }
+
+    /// The captcha was accepted: the messages that waited for it are sent again (those of the open chat;
+    /// the others keep their Retry).
+    func captchaSolved() {
+        captchaChallenge = nil
+        let waiting = awaitingCaptcha
+        awaitingCaptcha.removeAll()
+        for (id, chat) in waiting where chat == current { retrySend(id) }
+    }
+
     /// Sends a failed message again with the same content (text, styles, mentions, quote, attachments,
     /// sticker, link preview). The bubble stays where it is and is shown as sending meanwhile.
     func retrySend(_ id: String) {
@@ -87,6 +120,7 @@ extension AppModel {
         addRecipient(&p, c)
         let key = c.key
         guard let pendingId = chats.beginRetry(key, ts: m.ts) else { return }
+        sendErrors[id] = nil
         listChanged()
         Task { [p] in
             var result: Any?
@@ -98,7 +132,7 @@ extension AppModel {
                 _ = chats.failPendingSend(pendingId)
                 rewriteHistoryAfterRetry() // the failed record may have been dropped by a rewrite meanwhile
                 listChanged()
-                showFlash("Sending failed: \(err)", seconds: 8)
+                noteSendFailure(err, messageId: id, chat: key)
                 return
             }
             if pendingNow.echoReceived {

@@ -764,6 +764,12 @@ final class MessageCellView: NSHostingView<AnyView> {
             setFrameSize(NSSize(width: width, height: max(frame.height, fittedHeight, 40)))
         }
         layoutSubtreeIfNeeded()
+        if fittedWidth != width {
+            // New content at an unchanged frame: SwiftUI does not lay it out, and the row would keep its old
+            // height (a message that moved, e.g. sent again after it failed). Another size makes it.
+            setFrameSize(NSSize(width: width, height: frame.height + 1))
+            layoutSubtreeIfNeeded()
+        }
         guard fittedWidth == width else { return frame.height }
         // Already at the size the table will give it.
         if frame.height != fittedHeight {

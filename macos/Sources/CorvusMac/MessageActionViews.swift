@@ -55,24 +55,55 @@ struct FailedSendBadge: View {
     @Environment(AppModel.self) private var model
     let message: Message
 
+    // A plain button that opens an AppKit menu: a SwiftUI Menu draws nothing inside the message table's rows.
     var body: some View {
-        Menu {
-            Button { model.retrySend(message.id) } label: { Label("Retry", systemImage: "arrow.clockwise") }
-                .disabled(!model.connected)
-            Button(role: .destructive) { Task { await model.deleteMessage(message.id) } } label: {
-                Label("Delete …", systemImage: "trash")
-            }
-        } label: {
+        Button { showMenu() } label: {
             HStack(spacing: 3) {
                 Text("Failed to send")
                 Image(systemName: "exclamationmark.circle.fill")
             }
             .foregroundStyle(.red)
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
-        .help("Retry or delete")
+        .help(model.sendErrors[message.id].map { "\($0) – click to retry or delete" } ?? "Retry or delete")
+    }
+
+    private func showMenu() {
+        let id = message.id
+        let model = model
+        let menu = ClosureMenu()
+        menu.add("Retry", image: "arrow.clockwise", enabled: model.connected) { model.retrySend(id) }
+        menu.add("Delete …", image: "trash") { Task { await model.deleteMessage(id) } }
+        menu.popUpAtMouse()
+    }
+}
+
+/// An AppKit menu whose items run closures (for views where a SwiftUI Menu does not draw).
+@MainActor
+final class ClosureMenu: NSObject {
+    private let menu = NSMenu()
+    private var actions: [() -> Void] = []
+
+    func add(_ title: String, image: String? = nil, enabled: Bool = true, _ action: @escaping () -> Void) {
+        let item = NSMenuItem(title: title, action: enabled ? #selector(run(_:)) : nil, keyEquivalent: "")
+        item.target = self
+        item.tag = actions.count
+        item.isEnabled = enabled
+        if let image { item.image = NSImage(systemSymbolName: image, accessibilityDescription: nil) }
+        actions.append(action)
+        menu.autoenablesItems = false
+        menu.addItem(item)
+    }
+
+    @objc private func run(_ item: NSMenuItem) { actions[item.tag]() }
+
+    /// Shows the menu under the pointer; it stays alive until it closes.
+    func popUpAtMouse() {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow, let view = window.contentView else { return }
+        let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        menu.popUp(positioning: nil, at: point, in: view)
     }
 }
 

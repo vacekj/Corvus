@@ -272,6 +272,7 @@ enum DebugHooks {
                 let lines = menu.items.map { $0.view != nil ? "[view]" : $0.isSeparatorItem ? "---" : $0.title }
                 try? (lines.joined(separator: "\n") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
             }
+        case "captcha-solve": if let token = model.captchaChallenge { Task { _ = await model.submitCaptcha(arg, challenge: token) } }
         case "quit": NSApp.terminate(nil)
         default: break
         }

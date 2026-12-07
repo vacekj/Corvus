@@ -302,6 +302,15 @@ impl Dispatcher {
     }
 }
 
+/// An error message as logged: a challenge token is cut off, and long texts are shortened.
+fn log_reason(message: &str) -> String {
+    let m = match message.find("using token ") {
+        Some(i) => &message[..i + "using token".len()],
+        None => message,
+    };
+    m.chars().take(200).collect()
+}
+
 /// Handles one parsed line: spawns the request on the local set and writes its response.
 pub fn handle_incoming(ctx: &Rc<Ctx>, dispatcher: &Rc<Dispatcher>, incoming: Incoming) {
     match incoming {
@@ -315,7 +324,8 @@ pub fn handle_incoming(ctx: &Rc<Ctx>, dispatcher: &Rc<Dispatcher>, incoming: Inc
                 let line = match &result {
                     Ok(value) => response_ok(&id, value.clone()),
                     Err(error) => {
-                        tracing::info!(method, code = error.code, "request failed");
+                        // The reason, never the request: no message text or recipient ends up in the log.
+                        tracing::info!(method, code = error.code, reason = %log_reason(&error.message), "request failed");
                         response_err(&id, error)
                     }
                 };

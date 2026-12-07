@@ -185,6 +185,7 @@ STICKER_WEBP_STATIC = base64.b64decode(
 
 
 nap = float(os.environ.get("MOCK_SLEEP", "0"))      # simulate a slow JVM start
+CHALLENGE = {"solved": False}  # submitRateLimitChallenge lifts MOCKPROOF failures
 mode = os.environ.get("MOCK_ACCOUNTS", "ok")        # ok | empty | fail | okexit1
 
 if "--version" in args:
@@ -571,6 +572,13 @@ for line in sys.stdin:
             emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -1,
                   "message": "Failed to send message: Untrusted Identity for \"%s\"" % blocked[0]["number"]}})
             continue
+        if "MOCKPROOF" in (p.get("message") or "") and not CHALLENGE["solved"]:  # Signal wants a captcha first
+            emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -1,
+                  "message": "Proof of type [\"recaptcha\", \"pushChallenge\"] required using token mock-challenge-1"}})
+            continue
+        if "MOCKFAIL" in (p.get("message") or ""):  # a send the server refuses (UI tests of failed sends)
+            emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -1, "message": "Rate limit exceeded"}})
+            continue
         sent += 1
         res = {"timestamp": 1700000100000 + sent, "results": []}
         # View Once has a local 45-day expiry. Give this specific send a current timestamp
@@ -579,6 +587,12 @@ for line in sys.stdin:
             res["timestamp"] = int(time.time() * 1000)
         if "editTimestamp" in p:  # an edit gets a newer timestamp than the revision it edits
             res["timestamp"] = int(p["editTimestamp"]) + 1000
+    elif m == "submitRateLimitChallenge":
+        if p.get("challenge") != "mock-challenge-1" or not p.get("captcha"):
+            emit({"jsonrpc": "2.0", "id": rid, "error": {"code": -1, "message": "Unexpected response: HTTP 428"}})
+            continue
+        CHALLENGE["solved"] = True
+        res = {}
     elif m == "setMuted":  # mute written to the Storage Service
         res = {}
     elif m in ("setChatState", "sendDeleteForMe"):  # Storage Service / sync to other devices
