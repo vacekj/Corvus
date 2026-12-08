@@ -643,6 +643,7 @@ final class AppModel {
         avatarBusy.removeAll()
         avatarInFlight = 0
         rememberNumbers()
+        restoreChatAccountsFromDesktop()
         Task {
             do {
                 let res = try await cli.call("listContacts")
@@ -948,6 +949,7 @@ final class AppModel {
         snapshotBase = nil
         historyLoaded = true
         syncChatAccounts()
+        restoreChatAccountsFromDesktop()
         Perf.mark("history applied")
         listChanged()
         scheduleExpiry()

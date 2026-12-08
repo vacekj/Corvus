@@ -260,6 +260,7 @@ impl Account {
             }
         }
         if added > 0 {
+            tracing::info!(added, "numbers kept");
             if let Err(e) = self.local().set_value(DISCOVERED_KEY, &known).await {
                 tracing::warn!("saving known numbers: {e}");
             }

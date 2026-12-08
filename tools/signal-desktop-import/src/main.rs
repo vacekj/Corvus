@@ -9,6 +9,7 @@
 //! Usage:
 //!   corvus-signal-import --account +NUMBER --attachments-dir DIR [--signal-dir DIR]
 //!   corvus-signal-import inspect [--signal-dir DIR]     (schema key statistics, no content)
+//!   corvus-signal-import accounts --account +NUMBER [--signal-dir DIR]   (account ids of number chats)
 //!
 //! Progress and errors go to stderr. Nothing is written to the Signal Desktop folder; the
 //! database is copied to a private temporary folder first.
@@ -29,6 +30,7 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STA
 
 struct Args {
     inspect: bool,
+    accounts: bool,
     signal_dir: PathBuf,
     attachments_dir: Option<PathBuf>,
     account: String,
@@ -39,6 +41,7 @@ fn parse_args() -> Result<Args, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut a = Args {
         inspect: false,
+        accounts: false,
         signal_dir: home.join("Library/Application Support/Signal"),
         attachments_dir: None,
         account: String::new(),
@@ -46,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "inspect" => a.inspect = true,
+            "accounts" => a.accounts = true,
             "--signal-dir" => a.signal_dir = it.next().ok_or("--signal-dir needs a value")?.into(),
             "--attachments-dir" => a.attachments_dir = Some(it.next().ok_or("--attachments-dir needs a value")?.into()),
             "--account" => a.account = it.next().ok_or("--account needs a value")?,
@@ -55,7 +59,10 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    if !a.inspect && (a.account.is_empty() || a.attachments_dir.is_none()) {
+    if a.accounts && a.account.is_empty() {
+        return Err("accounts needs --account".into());
+    }
+    if !a.inspect && !a.accounts && (a.account.is_empty() || a.attachments_dir.is_none()) {
         return Err("--account and --attachments-dir are required".into());
     }
     Ok(a)
@@ -73,6 +80,12 @@ fn main() {
         let db = Desktop::open(&args.signal_dir)?;
         if args.inspect {
             return inspect(&db);
+        }
+        if args.accounts {
+            let stdout = io::stdout();
+            let mut out = BufWriter::new(stdout.lock());
+            write_accounts(&db, &args.account, &mut out)?;
+            return out.flush().map_err(|e| e.to_string());
         }
         export(&db, &args)
     })();
@@ -451,6 +464,21 @@ fn contact_card_text(c: &Value) -> String {
     format!("👤 {}", parts.join(" · "))
 }
 
+/// The account id of each chat filed under a number ("ac" records): the number alone may not find it
+/// again. `corvus-signal-import accounts` prints only these.
+fn write_accounts(db: &Desktop, account: &str, out: &mut impl Write) -> Result<(), String> {
+    for c in db.convs.values() {
+        // An ACI only: a PNI ("PNI:…") is not the account a chat follows.
+        if c.kind == "private" && !c.e164.is_empty() && c.e164 != account && !c.service_id.is_empty()
+            && !c.service_id.contains(':')
+        {
+            let rec = json!({"t": "ac", "c": c.e164, "v": c.service_id});
+            writeln!(out, "{}", rec).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn export(db: &Desktop, args: &Args) -> Result<(), String> {
     let att_dir = args.attachments_dir.clone().unwrap();
     std::fs::create_dir_all(&att_dir).map_err(|e| format!("cannot create {}: {e}", att_dir.display()))?;
@@ -495,13 +523,7 @@ fn export(db: &Desktop, args: &Args) -> Result<(), String> {
         writeln!(out, "{}", rec).map_err(|e| e.to_string())?;
     }
 
-    // The account id of each chat filed under a number: the number alone may not find it again.
-    for c in db.convs.values() {
-        if c.kind == "private" && !c.e164.is_empty() && c.e164 != args.account && !c.service_id.is_empty() {
-            let rec = json!({"t": "ac", "c": c.e164, "v": c.service_id});
-            writeln!(out, "{}", rec).map_err(|e| e.to_string())?;
-        }
-    }
+    write_accounts(db, &args.account, &mut out)?;
 
     let mut n = 0usize;
     let mut kept = 0usize;

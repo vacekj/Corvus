@@ -24,6 +24,15 @@ enum DesktopImport {
 
     /// Runs the helper; returns the parsed records.
     static func run(account: String) async throws -> (records: [JSON], log: String) {
+        try await run(["--account", account, "--attachments-dir", attachmentsDir.path, "--signal-dir", signalDir.path])
+    }
+
+    /// Only the account ids of Signal Desktop's chats filed under a number ("ac" records).
+    static func accounts(account: String) async throws -> [JSON] {
+        try await run(["accounts", "--account", account, "--signal-dir", signalDir.path]).records
+    }
+
+    private static func run(_ arguments: [String]) async throws -> (records: [JSON], log: String) {
         guard let helper = helperPath else { throw ImportError("The Signal Desktop import helper is missing from this build.") }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("corvus-import-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -34,7 +43,7 @@ enum DesktopImport {
         let errPipe = Pipe()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: helper)
-        p.arguments = ["--account", account, "--attachments-dir", attachmentsDir.path, "--signal-dir", signalDir.path]
+        p.arguments = arguments
         p.standardOutput = out
         p.standardError = errPipe
         let status: Int32 = try await withCheckedThrowingContinuation { cont in
@@ -96,6 +105,35 @@ enum DesktopImport {
 }
 
 extension AppModel {
+    static let desktopAccountsTriedKey = "desktopAccountsTried"
+
+    /// Chats filed under a number whose account id is unknown (the backend no longer reports the number,
+    /// so sends to it fail) take it from Signal Desktop's data on this Mac, if there is any. At most once
+    /// a week: reading it may ask for the keychain item.
+    func restoreChatAccountsFromDesktop() {
+        guard historyLoaded, !chats.account.isEmpty, DesktopImport.helperPath != nil,
+              FileManager.default.fileExists(atPath: DesktopImport.signalDir.appendingPathComponent("sql/db.sqlite").path)
+        else { return }
+        let account = chats.account
+        let missing = chats.convs.contains { key, c in
+            key.hasPrefix("+") && key != account && !c.isGroup && c.aci.isEmpty && !c.msgs.isEmpty
+        }
+        let last = UserDefaults.standard.double(forKey: Self.desktopAccountsTriedKey)
+        guard missing, Date().timeIntervalSince1970 - last > 7 * 86400 else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.desktopAccountsTriedKey)
+        Task {
+            guard let records = try? await Task.detached(priority: .utility, operation: {
+                try await DesktopImport.accounts(account: account)
+            }).value else { return }
+            let before = chats.convs.values.filter { !$0.aci.isEmpty }.count
+            chats.mergeImported(records)
+            let restored = chats.convs.values.filter { !$0.aci.isEmpty }.count - before
+            Perf.mark("chat accounts from Signal Desktop: \(restored)")
+            if restored > 0 { historyChanged() }
+            syncChatAccounts()
+        }
+    }
+
     func importFromSignalDesktop() async {
         guard !chats.account.isEmpty else {
             await Dialogs.error("Import from Signal Desktop", "Link Corvus to your Signal account first.")
