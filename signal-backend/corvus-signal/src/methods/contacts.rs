@@ -1,4 +1,5 @@
-//! listContacts, updateContact, removeContact, block, unblock, sendMessageRequestResponse, getAvatar.
+//! listContacts, updateContact, removeContact, block, unblock, sendMessageRequestResponse, getAvatar,
+//! rememberNumbers.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -27,7 +28,26 @@ pub const METHODS: &[Method] = &[
     method!("getAvatar", get_avatar),
     method!("setMuted", set_muted),
     method!("setChatState", set_chat_state),
+    method!("rememberNumbers", remember_numbers),
 ];
+
+/// `{numbers: {"+number": "aci uuid", …}}`: accounts the app knows by number (it saw them write from
+/// it). Signal does not always tell the number again (a contact that hides it, an updated contact
+/// record): with these the number still reaches the account. Returns `{added}`.
+async fn remember_numbers(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
+    let a = ctx.account()?;
+    let pairs: Vec<(String, Uuid)> = p
+        .get("numbers")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(n, u)| Some((n.clone(), Uuid::parse_str(u.as_str()?).ok()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let added = a.remember_numbers(pairs).await;
+    Ok(json!({ "added": added }))
+}
 
 async fn list_contacts(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
     let a = ctx.account()?;

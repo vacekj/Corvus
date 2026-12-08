@@ -193,11 +193,16 @@ impl Account {
             }
         }
         let mut dir = Directory::default();
+        let mut seen = Vec::new();
         for c in self.contacts().await.unwrap_or_default() {
             if let Some(p) = &c.phone_number {
                 dir.numbers.insert(c.uuid, p.to_string());
+                seen.push((p.to_string(), c.uuid));
             }
         }
+        // A contact can lose its number later (a storage sync without it): kept here, the number
+        // still finds the account, so a chat filed under it can go on sending.
+        self.remember_numbers(seen).await;
         for (number, aci) in self.discovered().await {
             dir.numbers.entry(aci).or_insert(number);
         }
@@ -234,6 +239,33 @@ impl Account {
             };
         }
         Err(RpcError::invalid_params(format!("Invalid recipient: {id}")))
+    }
+
+    /// Keeps number → ACI pairs learned elsewhere (contacts, or the app's own record of who wrote
+    /// from a number) for [Self::resolve]. A number already kept is not changed. Returns how many
+    /// were new.
+    pub async fn remember_numbers(&self, pairs: impl IntoIterator<Item = (String, Uuid)>) -> usize {
+        let mut known = self.discovered().await;
+        let mut added = 0;
+        for (number, aci) in pairs {
+            let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+            if digits.is_empty() || aci.is_nil() {
+                continue;
+            }
+            let key = format!("+{digits}");
+            self.discovery_misses.borrow_mut().remove(&key);
+            if let std::collections::hash_map::Entry::Vacant(e) = known.entry(key) {
+                e.insert(aci);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            if let Err(e) = self.local().set_value(DISCOVERED_KEY, &known).await {
+                tracing::warn!("saving known numbers: {e}");
+            }
+            self.invalidate_directory();
+        }
+        added
     }
 
     /// Numbers resolved through contact discovery, number → ACI.

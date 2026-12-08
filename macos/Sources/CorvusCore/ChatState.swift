@@ -25,6 +25,15 @@ public struct ChatState {
 
     public func resolveKey(_ id: String) -> String { alias[id] ?? id }
 
+    /// number → account id (ACI) for every chat filed under a number whose account is known.
+    public var accountsByNumber: [String: String] {
+        var out: [String: String] = [:]
+        for (uuid, number) in alias where number.hasPrefix("+") && UUID(uuidString: uuid) != nil {
+            out[number] = uuid
+        }
+        return out
+    }
+
     /// Makes sure the conversation exists.
     public mutating func ensure(_ key: String, title: String = "", group: Bool = false) {
         if convs[key] != nil { return }

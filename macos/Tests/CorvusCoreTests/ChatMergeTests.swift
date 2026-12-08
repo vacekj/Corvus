@@ -32,6 +32,14 @@ final class ChatMergeTests: XCTestCase {
         return s
     }
 
+    func testAccountsByNumberListsOnlyNumberAliasesOfAccounts() {
+        var s = ChatState()
+        s.alias[uuid] = number
+        s.alias["not-a-uuid"] = "+15550000002"
+        s.alias["00000000-0000-4000-8000-000000000002"] = "username.01"
+        XCTAssertEqual(s.accountsByNumber, [number: uuid])
+    }
+
     func testNothingToMergeWithoutAlias() {
         var s = state()
         XCTAssertFalse(s.hasAliasedChats())

@@ -593,6 +593,8 @@ for line in sys.stdin:
             continue
         CHALLENGE["solved"] = True
         res = {}
+    elif m == "rememberNumbers":  # numbers the app knows the account of
+        res = {"added": len(p.get("numbers") or {})}
     elif m == "setMuted":  # mute written to the Storage Service
         res = {}
     elif m in ("setChatState", "sendDeleteForMe"):  # Storage Service / sync to other devices

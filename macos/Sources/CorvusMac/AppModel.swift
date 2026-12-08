@@ -642,6 +642,7 @@ final class AppModel {
         avatarTried.removeAll() // ask the backend again, avatars may have changed
         avatarBusy.removeAll()
         avatarInFlight = 0
+        rememberNumbers()
         Task {
             do {
                 let res = try await cli.call("listContacts")
@@ -723,6 +724,17 @@ final class AppModel {
         guard !uuid.isEmpty, !number.isEmpty, uuid != number, chats.alias[uuid] != number else { return }
         chats.alias[uuid] = number
         mergeAliasedChats()
+        rememberNumbers([number: uuid])
+    }
+
+    /// The backend finds accounts by number from its contacts and Signal's contact discovery. Neither
+    /// always knows a number the app saw someone write from (a contact that hides it, a contact record
+    /// updated without it): without this, sends to a chat filed under such a number fail with "not on
+    /// Signal".
+    func rememberNumbers(_ numbers: [String: String]? = nil) {
+        let numbers = numbers ?? chats.accountsByNumber
+        guard !numbers.isEmpty else { return }
+        Task { _ = try? await cli.call("rememberNumbers", ["numbers": numbers]) }
     }
 
     /// A chat filed under a UUID before the contact's number was known joins the chat under the number,
@@ -923,6 +935,7 @@ final class AppModel {
         chats = state
         snapshotBase = nil
         historyLoaded = true
+        rememberNumbers()
         Perf.mark("history applied")
         listChanged()
         scheduleExpiry()
