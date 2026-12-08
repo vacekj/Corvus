@@ -35,6 +35,7 @@ extension ChatState {
             var c = from
             c.key = key
             c.msgs = moved
+            if c.aci.isEmpty && UUID(uuidString: from.key) != nil { c.aci = from.key }
             if c.title == from.key { c.title = contactNames[key] ?? key }
             convs[key] = c
             return
@@ -58,6 +59,7 @@ extension ChatState {
         if to.wallpaper.isEmpty { to.wallpaper = from.wallpaper }
         to.pinned = to.pinned || from.pinned
         to.markedUnread = to.markedUnread || from.markedUnread
+        if to.aci.isEmpty { to.aci = UUID(uuidString: from.key) != nil ? from.key : from.aci }
         convs[key] = to
     }
 

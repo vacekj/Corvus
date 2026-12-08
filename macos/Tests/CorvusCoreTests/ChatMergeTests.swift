@@ -40,6 +40,42 @@ final class ChatMergeTests: XCTestCase {
         XCTAssertEqual(s.accountsByNumber, [number: uuid])
     }
 
+    func testChatUnderNumberKeepsItsAccountAcrossReload() {
+        var s = ChatState()
+        s.ensure(number, title: number)
+        s.alias[uuid] = number
+        XCTAssertEqual(s.syncChatAccounts().count, 1)
+        XCTAssertEqual(s.convs[number]?.aci, uuid)
+        XCTAssertTrue(s.syncChatAccounts().isEmpty)
+
+        // The history after a restart, without the alias (the backend no longer reports the number).
+        var reloaded = ChatState()
+        for r in s.allRecords() { reloaded.applyRecord(r) }
+        XCTAssertEqual(reloaded.convs[number]?.aci, uuid)
+        XCTAssertTrue(reloaded.alias.isEmpty)
+        _ = reloaded.syncChatAccounts()
+        XCTAssertEqual(reloaded.alias[uuid], number)
+        XCTAssertEqual(reloaded.accountsByNumber, [number: uuid])
+    }
+
+    func testMergedUuidChatGivesTheNumberChatItsAccount() {
+        var s = ChatState()
+        s.ensure(number, title: number)
+        s.ensure(uuid, title: uuid)
+        s.alias[uuid] = number
+        _ = s.mergeAliasedChats()
+        XCTAssertEqual(s.convs[number]?.aci, uuid)
+    }
+
+    func testImportedAccountIdFillsNumberChat() {
+        var s = ChatState()
+        s.ensure(number, title: number)
+        s.mergeImported([["t": "ac", "c": number, "v": uuid.uppercased()], ["t": "ac", "c": "+15550000009", "v": uuid]])
+        XCTAssertEqual(s.convs[number]?.aci, uuid)
+        XCTAssertNil(s.convs["+15550000009"])
+        XCTAssertEqual(s.resolveKey(uuid), number)
+    }
+
     func testNothingToMergeWithoutAlias() {
         var s = state()
         XCTAssertFalse(s.hasAliasedChats())

@@ -233,6 +233,9 @@ public enum Records {
     public static func folders(_ conv: String, _ ids: Set<String>) -> JSON { ["t": "fo", "c": conv, "v": ids.sorted()] }
     /// Wallpaper of one chat (local only); empty follows the global wallpaper.
     public static func wallpaper(_ conv: String, _ id: String) -> JSON { ["t": "wp", "c": conv, "v": id] }
+    /// The account id (ACI) of a chat filed under a number (local only): the number alone may not find
+    /// the account again (a contact that hides it).
+    public static func aci(_ conv: String, _ aci: String) -> JSON { ["t": "ac", "c": conv, "v": aci] }
     public static func expiration(_ conv: String, _ seconds: Int) -> JSON { ["t": "e", "c": conv, "v": seconds] }
     public static func name(_ conv: String, _ n: String) -> JSON { ["t": "n", "c": conv, "n": n] }
     public static func nickname(_ conv: String, _ n: String) -> JSON { ["t": "p", "c": conv, "n": n] }

@@ -717,6 +717,7 @@ final class AppModel {
             applyPhoneFlag("unread", key, jsonBool(c["isMarkedUnread"]))
         }
         mergeAliasedChats()
+        syncChatAccounts()
     }
 
     /// The number of a UUID, learnt from a message that names both.
@@ -724,7 +725,18 @@ final class AppModel {
         guard !uuid.isEmpty, !number.isEmpty, uuid != number, chats.alias[uuid] != number else { return }
         chats.alias[uuid] = number
         mergeAliasedChats()
-        rememberNumbers([number: uuid])
+        // Someone wrote from the number with this account just now: it is the chat's account.
+        if chats.convs[number].map({ !$0.isGroup && $0.aci != uuid }) == true, number.hasPrefix("+") {
+            chats.convs[number]!.aci = uuid
+        }
+        syncChatAccounts()
+    }
+
+    /// Chats under a number keep their account id in the history, and the backend gets every known
+    /// number → account pair (`rememberNumbers`).
+    func syncChatAccounts() {
+        if !chats.syncChatAccounts().isEmpty { historyChanged() }
+        rememberNumbers()
     }
 
     /// The backend finds accounts by number from its contacts and Signal's contact discovery. Neither
@@ -935,7 +947,7 @@ final class AppModel {
         chats = state
         snapshotBase = nil
         historyLoaded = true
-        rememberNumbers()
+        syncChatAccounts()
         Perf.mark("history applied")
         listChanged()
         scheduleExpiry()

@@ -77,6 +77,11 @@ extension ChatState {
                     convs[key]!.title = contactNames[key] ?? n
                     sum.namesSet += 1
                 }
+            case "ac":
+                let aci = jsonString(o["v"]).lowercased()
+                guard !group, key.hasPrefix("+"), UUID(uuidString: aci) != nil, convs[key]?.aci.isEmpty == true else { continue }
+                convs[key]!.aci = aci
+                if alias[aci] == nil { alias[aci] = key }
             default:
                 break
             }

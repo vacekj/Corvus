@@ -495,6 +495,14 @@ fn export(db: &Desktop, args: &Args) -> Result<(), String> {
         writeln!(out, "{}", rec).map_err(|e| e.to_string())?;
     }
 
+    // The account id of each chat filed under a number: the number alone may not find it again.
+    for c in db.convs.values() {
+        if c.kind == "private" && !c.e164.is_empty() && c.e164 != args.account && !c.service_id.is_empty() {
+            let rec = json!({"t": "ac", "c": c.e164, "v": c.service_id});
+            writeln!(out, "{}", rec).map_err(|e| e.to_string())?;
+        }
+    }
+
     let mut n = 0usize;
     let mut kept = 0usize;
     db.for_each_message(|m| {

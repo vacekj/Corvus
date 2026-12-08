@@ -268,6 +268,34 @@ impl Account {
         added
     }
 
+    /// A send to `stale` failed as unregistered: the numbers kept for it are looked up again (the
+    /// number may have moved to a new account). Returns the account a number has now, when another.
+    pub async fn rediscover(&self, stale: &ServiceId) -> Option<ServiceId> {
+        let ServiceId::Aci(aci) = stale else { return None };
+        let uuid: Uuid = (*aci).into();
+        let mut known = self.discovered().await;
+        let numbers: Vec<String> = known.iter().filter(|(_, u)| **u == uuid).map(|(n, _)| n.clone()).collect();
+        if numbers.is_empty() {
+            return None;
+        }
+        for n in &numbers {
+            known.remove(n);
+        }
+        if let Err(e) = self.local().set_value(DISCOVERED_KEY, &known).await {
+            tracing::warn!("saving known numbers: {e}");
+        }
+        self.invalidate_directory();
+        for n in numbers {
+            if let Ok(Some(sid)) = self.discover(&n).await {
+                if sid != *stale {
+                    tracing::info!("a number moved to another account");
+                    return Some(sid);
+                }
+            }
+        }
+        None
+    }
+
     /// Numbers resolved through contact discovery, number → ACI.
     async fn discovered(&self) -> HashMap<String, Uuid> {
         self.local().value(DISCOVERED_KEY).await

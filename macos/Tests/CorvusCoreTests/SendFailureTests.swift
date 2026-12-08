@@ -10,6 +10,7 @@ final class SendFailureTests: XCTestCase {
     }
 
     func testDescribe() {
+        XCTAssertEqual(SendFailure.describe("+15550000001 is not on Signal"), "Signal can't find an account for this number.")
         XCTAssertEqual(SendFailure.describe("Rate limit exceeded: retry after PT90S"),
                        "Signal is limiting messages from this account. Try again in 2 min.")
         XCTAssertEqual(SendFailure.describe("Rate limit exceeded: retry after PT3H"),

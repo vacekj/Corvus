@@ -31,6 +31,27 @@ public struct ChatState {
         for (uuid, number) in alias where number.hasPrefix("+") && UUID(uuidString: uuid) != nil {
             out[number] = uuid
         }
+        for (key, c) in convs where key.hasPrefix("+") && out[key] == nil && UUID(uuidString: c.aci) != nil {
+            out[key] = c.aci
+        }
+        return out
+    }
+
+    /// Chats filed under a number keep the account id the aliases give them (`Conversation.aci`), and
+    /// aliases lost since (the backend no longer reports the number) come back from the chats. Returns
+    /// the records to persist.
+    public mutating func syncChatAccounts() -> [JSON] {
+        for (key, c) in convs where key.hasPrefix("+") && UUID(uuidString: c.aci) != nil && alias[c.aci] == nil {
+            alias[c.aci] = key
+        }
+        var out: [JSON] = []
+        for (uuid, number) in alias where number.hasPrefix("+") && UUID(uuidString: uuid) != nil {
+            guard let c = convs[number], !c.isGroup, c.aci != uuid else { continue }
+            // One that still holds (contacts can list an old account of the number too) is kept.
+            if !c.aci.isEmpty && alias[c.aci] == number { continue }
+            convs[number]!.aci = uuid
+            out.append(Records.aci(number, uuid))
+        }
         return out
     }
 
@@ -171,6 +192,10 @@ public struct ChatState {
             case "mu":
                 ensure(key, title: key, group: group)
                 convs[key]!.markedUnread = jsonBool(o["v"])
+            case "ac":
+                guard !group else { return }
+                ensure(key, title: key)
+                convs[key]!.aci = jsonString(o["v"])
             default:
                 break
             }
@@ -199,6 +224,7 @@ public struct ChatState {
         if !c.wallpaper.isEmpty { out.append(Records.wallpaper(c.key, c.wallpaper)) }
         if c.pinned { out.append(Records.pin(c.key, true)) }
         if c.markedUnread { out.append(Records.markedUnread(c.key, true)) }
+        if !c.aci.isEmpty { out.append(Records.aci(c.key, c.aci)) }
         out.append(Records.expiration(c.key, c.expirationSeconds))
         return out
     }
@@ -208,7 +234,7 @@ public struct ChatState {
         a.storedName == b.storedName && a.localNickname == b.localNickname && a.archived == b.archived
             && a.sigArchived == b.sigArchived && a.muted == b.muted && a.muteUntilMs == b.muteUntilMs
             && a.folders == b.folders && a.wallpaper == b.wallpaper && a.pinned == b.pinned
-            && a.markedUnread == b.markedUnread && a.expirationSeconds == b.expirationSeconds
+            && a.markedUnread == b.markedUnread && a.expirationSeconds == b.expirationSeconds && a.aci == b.aci
     }
 
     private func records(keys: [String]? = nil, keepMessages: (String) -> Int) -> [JSON] {

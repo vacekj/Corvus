@@ -350,6 +350,7 @@ public struct Conversation: Identifiable {
     public var pinned = false         // kept at the top of the chat list (local, persisted)
     public var markedUnread = false   // "Mark as unread" (local, persisted); cleared when the chat is opened
     public var expirationSeconds = 0  // Signal disappearing-message timer; 0 = disabled
+    public var aci = ""               // account id of a chat filed under a number, once known (persisted)
     public var pins: [MessagePin] = []  // pinned messages (cache of the messages' pin state), oldest first
 
     public init(key: String = "", title: String = "", isGroup: Bool = false) {

@@ -142,7 +142,18 @@ pub async fn deliver(
     match target {
         Target::Contacts(ids) => {
             for id in ids {
-                let r = mgr.send_message_ext(*id, body.clone(), timestamp, online_only).await;
+                let mut id = *id;
+                let mut r = mgr.send_message_ext(id, body.clone(), timestamp, online_only).await;
+                // A number kept from an earlier lookup may belong to a new account now.
+                if let Err(e) = &r {
+                    if failure_type(&e.to_string()) == "UNREGISTERED_FAILURE" {
+                        if let Some(now) = a.rediscover(&id).await {
+                            id = now;
+                            r = mgr.send_message_ext(id, body.clone(), timestamp, online_only).await;
+                        }
+                    }
+                }
+                let id = &id;
                 let number = match id {
                     ServiceId::Aci(aci) => a.number_of(&(*aci).into()).await,
                     ServiceId::Pni(_) => None,

@@ -26,6 +26,9 @@ public enum SendFailure {
         if e.contains("untrusted identity") {
             return "Their safety number changed. Check it, then send again."
         }
+        if e.contains("is not on signal") || e.contains("has no known account id") {
+            return "Signal can't find an account for this number."
+        }
         if e.contains("not found") || e.contains("unregistered") {
             return "This person is no longer on Signal."
         }
