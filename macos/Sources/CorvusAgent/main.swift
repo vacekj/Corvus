@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 
@@ -37,24 +38,72 @@ final class CorvusConnection {
         return base.appendingPathComponent("corvus/corvus/agent.sock").path
     }
 
-    private func connectSocket() throws {
-        let path = Self.socketPath
+    private static func tryConnect() throws -> Int32? {
         let s = socket(AF_UNIX, SOCK_STREAM, 0)
         guard s >= 0 else { throw AgentFailure(code: "unavailable", message: "Cannot create a socket.") }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
+        let bytes = Array(socketPath.utf8)
         withUnsafeMutableBytes(of: &addr.sun_path) { raw in for (i, b) in bytes.prefix(raw.count - 1).enumerated() { raw[i] = b } }
         let rc = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard rc == 0 else {
-            close(s)
+        if rc == 0 { return s }
+        close(s)
+        return nil
+    }
+
+    private func connectSocket() throws {
+        guard let s = try Self.tryConnect() ?? Self.launchAndConnect() else {
             throw AgentFailure(code: "unavailable",
                                message: "Corvus is not running, or agent access is off (Corvus Settings → Agents).")
         }
         fd = s
         buffer = Data()
+    }
+
+    static let appBundleId = "io.github.corvus.mac"
+    static let launchWait: TimeInterval = 20
+
+    /// Corvus is closed: start it in the background (as `open -g` does) and wait until it answers. When it is
+    /// running and was not just started, agent access is off and there is nothing to wait for. Not with
+    /// CORVUS_AGENT_SOCKET (a test instance) or CORVUS_AGENT_NO_LAUNCH=1.
+    private static func launchAndConnect() throws -> Int32? {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CORVUS_AGENT_SOCKET"]?.isEmpty ?? true, env["CORVUS_AGENT_NO_LAUNCH"] != "1" else { return nil }
+        let deadline: Date
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: appBundleId).first {
+            guard let launched = running.launchDate, Date().timeIntervalSince(launched) < launchWait else { return nil }
+            deadline = launched.addingTimeInterval(launchWait)
+        } else {
+            guard let app = appURL() else { return nil }
+            FileHandle.standardError.write(Data("corvus-agent: starting Corvus…\n".utf8))
+            let open = Process()
+            open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            open.arguments = ["-g", app.path]
+            open.standardOutput = FileHandle.nullDevice
+            open.standardError = FileHandle.nullDevice
+            do { try open.run() } catch { return nil }
+            open.waitUntilExit()
+            guard open.terminationStatus == 0 else { return nil }
+            deadline = Date().addingTimeInterval(launchWait)
+        }
+        while Date() < deadline {
+            usleep(200_000)
+            if let s = try tryConnect() { return s }
+        }
+        throw AgentFailure(code: "unavailable",
+                           message: "Corvus did not answer within \(Int(launchWait)) s of starting, or agent access is off (Corvus Settings → Agents).")
+    }
+
+    /// The Corvus.app this binary is part of, else the installed one.
+    private static func appURL() -> URL? {
+        var url = Bundle.main.executableURL?.resolvingSymlinksInPath()
+        while let u = url, u.path != "/" {
+            if u.pathExtension == "app" { return u }
+            url = u.deletingLastPathComponent()
+        }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleId)
     }
 
     func call(_ method: String, _ params: JSON) throws -> Any {
