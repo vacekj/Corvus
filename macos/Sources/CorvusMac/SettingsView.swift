@@ -177,6 +177,9 @@ struct NotificationSettingsView: View {
                     if let soundError { Text(soundError).font(TypeScale.caption).foregroundStyle(.red) }
                 }
             }
+            Section("Dock") {
+                Toggle("Bounce the Dock icon for new messages", isOn: $n.dockBounce)
+            }
             Section("Menu bar") {
                 Toggle("Show icon in the menu bar", isOn: $n.trayIcon)
                 Toggle("Keep running in the menu bar when the window is closed", isOn: $n.closeToTray)

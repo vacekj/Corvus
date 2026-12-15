@@ -11,6 +11,7 @@ struct NotificationSettings: Equatable {
     var sound = true                  // play a sound for new messages
     var soundId = "pop-ogg"           // built-in id or "custom"
     var soundFile = ""                // used when soundId == "custom"
+    var dockBounce = true             // bounce the Dock icon for a new message while in the background
     var trayIcon = true               // show the menu bar icon
     var closeToTray = true            // closing the window keeps the app running in the menu bar
     var startMinimizedInTray = false  // start with the window hidden
@@ -25,6 +26,7 @@ struct NotificationSettings: Equatable {
         n.sound = bool("sound", n.sound)
         n.soundId = d.string(forKey: prefix + "soundId") ?? n.soundId
         n.soundFile = d.string(forKey: prefix + "soundFile") ?? ""
+        n.dockBounce = bool("dockBounce", n.dockBounce)
         n.trayIcon = bool("trayIcon", n.trayIcon)
         n.closeToTray = bool("closeToTray", n.closeToTray)
         n.startMinimizedInTray = bool("startMinimizedInTray", n.startMinimizedInTray)
@@ -38,6 +40,7 @@ struct NotificationSettings: Equatable {
         d.set(sound, forKey: p + "sound")
         d.set(soundId, forKey: p + "soundId")
         d.set(soundFile, forKey: p + "soundFile")
+        d.set(dockBounce, forKey: p + "dockBounce")
         d.set(trayIcon, forKey: p + "trayIcon")
         d.set(closeToTray, forKey: p + "closeToTray")
         d.set(startMinimizedInTray, forKey: p + "startMinimizedInTray")

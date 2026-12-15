@@ -1620,7 +1620,7 @@ final class AppModel {
         if !m.outgoing && !quiet && !(key == current && userIsLooking()) { chats.convs[key]!.unread += 1 }
         else if !m.outgoing && !quiet { sendReadReceipts(key, [m]) } // read right away
         if quietBatch { return true } // flushBacklog updates the list once
-        if !m.outgoing && !quiet && !NSApp.isActive && !mutedFor(key, m) && !alertSuppressed(key) {
+        if !m.outgoing && !quiet && notify.dockBounce && !NSApp.isActive && !mutedFor(key, m) && !alertSuppressed(key) {
             NSApp.requestUserAttention(.informationalRequest)
         }
         if key == current { updateSearch() }
