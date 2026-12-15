@@ -32,6 +32,9 @@ public struct Attachment: Equatable, Hashable {
     // ("imported-attachments/<encPath>") and its Signal Desktop file key (empty = plaintext file).
     public var encPath = ""
     public var localKey = ""
+    // Audio: what Whisper heard (nil = not transcribed yet; empty = no speech) and the language it detected.
+    public var transcript: String?
+    public var transcriptLanguage = ""
 
     public init() {}
 

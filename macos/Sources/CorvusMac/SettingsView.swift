@@ -28,6 +28,7 @@ struct GeneralSettings: View {
     @State private var giphyKey: String?
 
     @AppStorage(SentMediaQuality.key) private var sentMediaQuality = SentMediaQuality.standard
+    @AppStorage(Transcriber.enabledKey) private var transcribeAudio = true
 
     var body: some View {
         Form {
@@ -48,6 +49,13 @@ struct GeneralSettings: View {
                 Picker("Sent media quality", selection: $sentMediaQuality) {
                     Text("Standard").tag(SentMediaQuality.standard)
                     Text("High").tag(SentMediaQuality.high)
+                }
+                Toggle("Transcribe voice messages", isOn: $transcribeAudio)
+                    .onChange(of: transcribeAudio) { _, on in if !on { model.transcriber.cancelQueued() } }
+                if transcribeAudio, model.transcriber.downloading {
+                    LabeledContent("Whisper model", value: "Downloading …")
+                } else if transcribeAudio, !model.transcriber.modelName.isEmpty {
+                    LabeledContent("Whisper model", value: TranscriberModel.label(model.transcriber.modelName, model.transcriber.modelSource))
                 }
             }
             Section("GIPHY") {

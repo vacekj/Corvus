@@ -83,6 +83,8 @@ cp "$BIN/corvus" "$APP/Contents/MacOS/"
 cp "$BIN/corvus-agent" "$APP/Contents/MacOS/"
 # TDLib's process for Telegram sticker packs (Sources/CorvusTelegram).
 cp "$BIN/corvus-telegram" "$APP/Contents/MacOS/"
+# Whisper speech recognition for transcripts of voice messages (Sources/CorvusWhisper).
+cp "$BIN/corvus-whisper" "$APP/Contents/MacOS/"
 # The backend (inside the app's executable) starts one tunnel per call from the executable's directory.
 cp "$TUNNEL_BIN" "$APP/Contents/MacOS/signal-call-tunnel"
 # SwiftPM resource bundle (sound) and the emoji data shared with the Qt app.
@@ -126,6 +128,7 @@ echo "==> Signing ($SIGN_ID)"
 codesign --force --options runtime --sign "$SIGN_ID" --timestamp=none "$APP/Contents/MacOS/signal-call-tunnel"
 codesign --force --options runtime --sign "$SIGN_ID" --timestamp=none --identifier io.github.corvus.agent "$APP/Contents/MacOS/corvus-agent"
 codesign --force --sign "$SIGN_ID" --timestamp=none --identifier io.github.corvus.telegram "$APP/Contents/MacOS/corvus-telegram"
+codesign --force --sign "$SIGN_ID" --timestamp=none --identifier io.github.corvus.whisper "$APP/Contents/MacOS/corvus-whisper"
 codesign --force --sign "$SIGN_ID" --timestamp=none "$APP"
 
 echo "Done: $APP"

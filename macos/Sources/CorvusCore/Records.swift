@@ -16,6 +16,7 @@ public enum Records {
         if a.height > 0 { o["h"] = a.height }
         if !a.thumb.isEmpty { o["th"] = a.thumb.base64EncodedString() }
         if !a.encPath.isEmpty { o["ep"] = a.encPath; o["lk"] = a.localKey }
+        if let t = a.transcript { o["tx"] = t; if !a.transcriptLanguage.isEmpty { o["tl"] = a.transcriptLanguage } }
         return o
     }
 
@@ -31,6 +32,7 @@ public enum Records {
         a.thumb = Data(base64Encoded: jsonString(o["th"])) ?? Data()
         a.encPath = jsonString(o["ep"])
         a.localKey = jsonString(o["lk"])
+        if o["tx"] != nil { a.transcript = jsonString(o["tx"]); a.transcriptLanguage = jsonString(o["tl"]) }
         return a
     }
 

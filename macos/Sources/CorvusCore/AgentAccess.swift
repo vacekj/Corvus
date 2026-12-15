@@ -362,6 +362,7 @@ public struct AgentQuery {
             o["attachments"] = m.attachments.map { a -> JSON in
                 var x: JSON = ["type": Self.kind(a)]
                 if !a.filename.isEmpty, !a.isSticker { x["name"] = a.filename }
+                if let t = a.transcript, !t.isEmpty { x["transcript"] = t }
                 return x
             }
         }

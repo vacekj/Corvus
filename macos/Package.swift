@@ -24,6 +24,11 @@ let package = Package(
         .executable(name: "corvus", targets: ["CorvusMac"]),
         .executable(name: "corvus-agent", targets: ["CorvusAgent"]),
         .executable(name: "corvus-telegram", targets: ["CorvusTelegram"]),
+        .executable(name: "corvus-whisper", targets: ["CorvusWhisper"]),
+    ],
+    dependencies: [
+        // On-device speech recognition (Whisper on Core ML) for corvus-whisper.
+        .package(url: "https://github.com/argmaxinc/WhisperKit.git", exact: "1.1.1"),
     ],
     targets: [
         .systemLibrary(name: "CHistoryStore", path: "Sources/CHistoryStore"),
@@ -51,6 +56,9 @@ let package = Package(
         .executableTarget(name: "CorvusAgent"),
         // TDLib in a process of its own (Telegram sticker packs): its faults cannot end the app.
         .executableTarget(name: "CorvusTelegram"),
+        // Whisper speech recognition in a process of its own: transcripts of voice messages. The model
+        // (gigabytes in memory) is let go when the process exits after a while without work.
+        .executableTarget(name: "CorvusWhisper", dependencies: [.product(name: "WhisperKit", package: "WhisperKit")]),
         .testTarget(
             name: "CorvusCoreTests",
             dependencies: ["CorvusCore"]

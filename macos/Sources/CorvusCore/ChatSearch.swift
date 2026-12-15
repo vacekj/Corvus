@@ -2,7 +2,7 @@ import Foundation
 
 /// Search in one conversation (pure, so it can run off the main thread on a copy of the messages).
 public enum ChatSearch {
-    /// Ids of the messages whose sender, text, quote or attachment names contain `needle`, oldest first.
+    /// Ids of the messages whose sender, text, quote, attachment names or transcripts contain `needle`, oldest first.
     /// Returns nil when the surrounding task was cancelled.
     public static func matches(_ msgs: [Message], _ needle: String) -> [String]? {
         let needle = needle.trimmingCharacters(in: .whitespaces)
@@ -12,7 +12,7 @@ public enum ChatSearch {
             if i % 512 == 0 && Task.isCancelled { return nil }
             if m.isNotice { continue }
             var s = m.sender + "\n" + m.text + "\n" + m.quote.text
-            for a in m.attachments { s += "\n" + a.filename }
+            for a in m.attachments { s += "\n" + a.filename + "\n" + (a.transcript ?? "") }
             if s.localizedCaseInsensitiveContains(needle) { out.append(m.id) }
         }
         return out

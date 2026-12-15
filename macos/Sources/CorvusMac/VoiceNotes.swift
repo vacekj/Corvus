@@ -285,61 +285,76 @@ struct VoiceNoteView: View {
         let active = audio.token == token
         let info = self.info ?? WaveformStore.shared.cached(WaveformStore.key(attachment))
         let played = message.outgoing ? foreground : Theme.signalBlue
-        HStack(spacing: 10) {
-            Button { model.openAttachment(message, index) } label: {
-                ZStack {
-                    Circle().fill(message.outgoing ? foreground : Theme.signalBlue)
-                    if active && audio.loading {
-                        ProgressView().controlSize(.small).tint(message.outgoing ? .black : .white)
-                    } else {
-                        Image(systemName: active && audio.playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(message.outgoing ? Color.black.opacity(0.75) : .white)
-                            .offset(x: active && audio.playing ? 0 : 1)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button { model.openAttachment(message, index) } label: {
+                    ZStack {
+                        Circle().fill(message.outgoing ? foreground : Theme.signalBlue)
+                        if active && audio.loading {
+                            ProgressView().controlSize(.small).tint(message.outgoing ? .black : .white)
+                        } else {
+                            Image(systemName: active && audio.playing ? "pause.fill" : "play.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(message.outgoing ? Color.black.opacity(0.75) : .white)
+                                .offset(x: active && audio.playing ? 0 : 1)
+                        }
                     }
+                    .frame(width: 36, height: 36)
                 }
-                .frame(width: 36, height: 36)
+                .buttonStyle(.plain)
+                .help(active && audio.playing ? "Pause" : "Play")
+                VStack(alignment: .leading, spacing: 4) {
+                    if !attachment.filename.isEmpty {
+                        Text(attachment.filename).font(TypeScale.caption).lineLimit(1).truncationMode(.middle)
+                    }
+                    VoiceNoteWaveform(bars: info?.bars, active: active, scrub: scrub, played: played,
+                                      rest: foreground.opacity(0.35))
+                        .frame(width: 176, height: 26)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0)
+                            .onChanged { g in
+                                let f = min(max(g.location.x / 176, 0), 1)
+                                scrub = f
+                                if active && audio.ready { audio.seek(f) }
+                            }
+                            .onEnded { g in
+                                let f = min(max(g.location.x / 176, 0), 1)
+                                scrub = nil
+                                if !(active && audio.ready) { model.toggleAudio(message, index, at: f) }
+                            })
+                    HStack(spacing: 6) {
+                        VoiceNoteTime(active: active, duration: info?.duration ?? 0)
+                        if model.transcriber.pending.contains(token) {
+                            ProgressView().controlSize(.mini).help("Transcribing")
+                        }
+                        Spacer(minLength: 0)
+                        if active && audio.ready {
+                            Button { audio.cycleSpeed() } label: {
+                                Text(Waveform.speedLabel(audio.speed))
+                                    .font(TypeScale.caption2.weight(.semibold).monospacedDigit())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(foreground.opacity(0.18)))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Playback speed")
+                        }
+                    }
+                    .frame(width: 176)
+                }
             }
-            .buttonStyle(.plain)
-            .help(active && audio.playing ? "Pause" : "Play")
-            VStack(alignment: .leading, spacing: 4) {
-                if !attachment.filename.isEmpty {
-                    Text(attachment.filename).font(TypeScale.caption).lineLimit(1).truncationMode(.middle)
-                }
-                VoiceNoteWaveform(bars: info?.bars, active: active, scrub: scrub, played: played,
-                                  rest: foreground.opacity(0.35))
-                    .frame(width: 176, height: 26)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            let f = min(max(g.location.x / 176, 0), 1)
-                            scrub = f
-                            if active && audio.ready { audio.seek(f) }
-                        }
-                        .onEnded { g in
-                            let f = min(max(g.location.x / 176, 0), 1)
-                            scrub = nil
-                            if !(active && audio.ready) { model.toggleAudio(message, index, at: f) }
-                        })
-                HStack(spacing: 6) {
-                    VoiceNoteTime(active: active, duration: info?.duration ?? 0)
-                    Spacer(minLength: 0)
-                    if active && audio.ready {
-                        Button { audio.cycleSpeed() } label: {
-                            Text(Waveform.speedLabel(audio.speed))
-                                .font(TypeScale.caption2.weight(.semibold).monospacedDigit())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(foreground.opacity(0.18)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Playback speed")
-                    }
-                }
-                .frame(width: 176)
+            if let t = attachment.transcript, !t.isEmpty {
+                Text(t)
+                    .font(TypeScale.callout)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 222, alignment: .leading)
             }
         }
         .foregroundStyle(foreground)
+        .task(id: token + (attachment.transcript == nil ? "" : "#t")) {
+            if attachment.transcript == nil, !conversationKey.isEmpty { model.transcribeAudio(conversationKey, message, first: true) }
+        }
         .task(id: WaveformStore.key(attachment)) {
             if self.info != nil || conversationKey.isEmpty { return }
             if let i = await model.waveform(conversationKey, attachment) { self.info = i }

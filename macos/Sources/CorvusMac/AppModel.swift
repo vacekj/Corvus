@@ -153,6 +153,8 @@ final class AppModel {
 
     // audio playback (VoiceNotes.swift)
     let audio = AudioPlayback()
+    // transcripts of audio (Transcription.swift)
+    let transcriber = Transcriber()
 
     // sheets
     var linkSheetShown = false
@@ -421,6 +423,7 @@ final class AppModel {
 
     func shutdown() {
         TDClient.stopReceiving()
+        transcriber.stop()
         agentServer?.stop()
         saveLaunchSnapshot(wait: true)
         cli.stop(wait: 2)
@@ -1619,6 +1622,7 @@ final class AppModel {
         let quiet = !m.outgoing && isQuiet(key, author: m.authorKey) // blocked sender or unaccepted request
         if !m.outgoing && !quiet && !(key == current && userIsLooking()) { chats.convs[key]!.unread += 1 }
         else if !m.outgoing && !quiet { sendReadReceipts(key, [m]) } // read right away
+        if !quiet && m.attachments.contains(where: \.isAudio) { transcribeAudio(key, m) }
         if quietBatch { return true } // flushBacklog updates the list once
         if !m.outgoing && !quiet && notify.dockBounce && !NSApp.isActive && !mutedFor(key, m) && !alertSuppressed(key) {
             NSApp.requestUserAttention(.informationalRequest)
