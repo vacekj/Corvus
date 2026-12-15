@@ -300,7 +300,9 @@ extension AppModel {
         }
         guard await ensureMicrophone() else { return }
         do {
-            let res = jsonObject(try await cli.call("startCall", ["recipient": chats.resolveKey(key)]))
+            // The account id when the chat knows it: a number the backend lost would not resolve.
+            let recipient = c.aci.isEmpty ? chats.resolveKey(key) : c.aci
+            let res = jsonObject(try await cli.call("startCall", ["recipient": recipient]))
             var s = CallSession()
             s.callId = jsonInt64(res["callId"])
             s.peerKey = key

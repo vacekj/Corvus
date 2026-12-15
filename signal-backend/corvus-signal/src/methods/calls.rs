@@ -34,17 +34,28 @@ async fn subscribe(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
 async fn unsubscribe(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
     call_method(ctx, "unsubscribeCallEvents", p).await
 }
-async fn start_call(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
-    call_method(ctx, "startCall", p).await
+async fn start_call(ctx: Rc<Ctx>, mut p: Value) -> Result<Value, RpcError> {
+    // A number is resolved like for messages (contacts, the numbers kept from earlier, CDSI): the
+    // call manager's own lookup only knows the contacts, which can lose a number.
+    if let Some(recipient) = p.get("recipient").and_then(Value::as_str).map(str::to_owned)
+        && uuid::Uuid::parse_str(&recipient).is_err()
+    {
+        let aci = ctx.account()?.resolve_aci(&recipient).await.map_err(|e| {
+            tracing::warn!(error = %e.message, "call recipient not resolved");
+            e
+        })?;
+        p["recipient"] = Value::String(aci.to_string());
+    }
+    call_method(ctx, "startCall", p).await.inspect_err(|e| tracing::warn!(error = %e.message, "startCall failed"))
 }
 async fn accept_call(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
-    call_method(ctx, "acceptCall", p).await
+    call_method(ctx, "acceptCall", p).await.inspect_err(|e| tracing::warn!(error = %e.message, "acceptCall failed"))
 }
 async fn reject_call(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
-    call_method(ctx, "rejectCall", p).await
+    call_method(ctx, "rejectCall", p).await.inspect_err(|e| tracing::warn!(error = %e.message, "rejectCall failed"))
 }
 async fn hangup_call(ctx: Rc<Ctx>, p: Value) -> Result<Value, RpcError> {
-    call_method(ctx, "hangupCall", p).await
+    call_method(ctx, "hangupCall", p).await.inspect_err(|e| tracing::warn!(error = %e.message, "hangupCall failed"))
 }
 
 thread_local! {
@@ -107,7 +118,10 @@ async fn call_method(ctx: Rc<Ctx>, method: &'static str, p: Value) -> Result<Val
 /// Call signalling from the receive loop (offers, answers, ICE candidates, hangups, busy).
 pub async fn on_incoming(ctx: &Rc<Ctx>, content: &Content) {
     let ContentBody::CallMessage(message) = &content.body else { return };
-    let Some(h) = handle() else { return };
+    let Some(h) = handle() else {
+        tracing::warn!("call message dropped: Corvus has not subscribed to call events");
+        return;
+    };
     let ServiceId::Aci(aci) = content.metadata.sender else { return };
     let Ok(account) = ctx.account() else { return };
     let uuid = aci.into();

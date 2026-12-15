@@ -421,7 +421,7 @@ impl<B: CallBackend> CallDriver<B> {
                 .offer_disposition(call_id, !self.subscriptions.is_empty())
             {
                 OfferDisposition::Ignore(why) => {
-                    tracing::debug!(call_id, why, "ignoring call offer");
+                    tracing::info!(call_id, why, "ignoring call offer");
                 }
                 OfferDisposition::Busy => {
                     let actions = self
@@ -565,6 +565,13 @@ impl<B: CallBackend> CallDriver<B> {
     }
 
     fn emit(&self, event: &crate::events::CallEvent) {
+        tracing::info!(
+            call_id = event.call_id,
+            state = event.state.as_str(),
+            outgoing = event.is_outgoing,
+            reason = event.reason.as_deref().unwrap_or(""),
+            "call event"
+        );
         for &subscription in &self.subscriptions {
             let _ = self.notifications.send(event.notification(subscription));
         }
@@ -662,11 +669,20 @@ impl<B: CallBackend> CallDriver<B> {
             }
         });
 
-        // stderr: the tunnel's log (env_logger), only into our log.
+        // stderr: the tunnel's log (env_logger), only into our log: its warnings, errors and call
+        // states at info (what a failed call needs), WebRTC's chatter at debug.
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(target: "corvus_calls::tunnel", call_id, "{line}");
+                let notable = line.contains(" ERROR ")
+                    || (line.contains(" WARN ") && !line.contains("audio_device_module"))
+                    || line.contains("Call state:")
+                    || line.contains("Network route:");
+                if notable {
+                    tracing::info!(target: "corvus_calls::tunnel", call_id, "{line}");
+                } else {
+                    tracing::debug!(target: "corvus_calls::tunnel", call_id, "{line}");
+                }
             }
         });
 

@@ -129,6 +129,7 @@ pub fn init(path: &Path) {
             Targets::new()
                 .with_default(tracing::Level::WARN)
                 .with_target("corvus_signal", tracing::Level::INFO)
+                .with_target("corvus_calls", tracing::Level::INFO)
         });
     let layer = tracing_subscriber::fmt::layer()
         .with_writer(file)
